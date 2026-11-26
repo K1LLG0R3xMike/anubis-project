@@ -378,6 +378,24 @@ def validate_command(cmd: str, target_url: str) -> tuple:
     return True, ""
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# INTEGRACIÓN FASE 2 (pendiente — la completas tú tras rellenar command_policy.py)
+#
+# Hoy execute_shell_command usa shell=True sin aislamiento. El objetivo es:
+#   1. Parsear el comando de la IA a argv (shlex.split, rechazando si trae
+#      operadores de shell: un comando = una herramienta).
+#   2. Validarlo con command_policy.check_argv(argv, target_host).
+#   3. Ejecutarlo con el sandbox, no con shell:
+#        sudo -u anubis-agent <venv>/python3 backend/sandbox_exec.py \
+#             --run-id <id> --timeout <t> -- <argv...>
+#      y parsear el JSON que imprime sandbox_exec (exit_code, stdout, ...).
+#   4. Registrar cada intento en agent_command_audit (permitido o rechazado).
+#
+# Mientras command_policy.POLICY_READY sea False, se sigue usando el camino
+# actual (validate_command + execute_shell_command) con sus huecos conocidos.
+# No actives el camino argv hasta que la política y sus tests estén completos.
+# ──────────────────────────────────────────────────────────────────────────────
+
 def execute_shell_command(cmd: str, timeout: int = 60) -> str:
     """Ejecuta un comando en bash y retorna stdout+stderr, truncado."""
     try:
@@ -418,12 +436,24 @@ def _clean_json(raw: str) -> dict:
 
 def run_vector_agent(run_id: int, target_url: str, target_name: str,
                      waf: str, vector: dict, mode: str,
-                     user_instructions: str, publish_fn, scan_context: str = ''):
+                     user_instructions: str, publish_fn, scan_context: str = '',
+                     abort_check=None, audit_fn=None):
     """
     Loop agente principal.
     publish_fn(msg: str) se llama por cada línea de log.
+    abort_check() -> bool: si se pasa, se consulta al inicio de cada iteración;
+      si devuelve True, el agente se detiene de forma limpia (Fase 2).
+    audit_fn(iteration, command, decision, reason, exit_code, output_excerpt):
+      si se pasa, se llama por cada comando (permitido o rechazado) para la
+      bitácora append-only (Fase 2).
     Retorna dict con el resultado final.
     """
+    def _audit(**kw):
+        if audit_fn is not None:
+            try:
+                audit_fn(**kw)
+            except Exception:
+                pass  # la auditoría nunca debe tumbar el run
     from ai_agent import _call_ai
 
     is_quick = (mode == 'quick')
@@ -472,7 +502,12 @@ Inicia el análisis. Responde en JSON estricto."""
     publish_fn(f"[VECTOR] {vector.get('titulo', vector.get('nombre', '?'))}")
     publish_fn(f"[LÍMITE] {max_iter} iteraciones | {cmd_timeout}s por comando")
 
+    aborted = False
     while iterations < max_iter:
+        if abort_check is not None and abort_check():
+            aborted = True
+            publish_fn("\n[ABORT] Abort solicitado por el operador — deteniendo el agente")
+            break
         iterations += 1
         publish_fn(f"\n[ITER {iterations}/{max_iter}] Consultando IA...")
 
@@ -552,6 +587,8 @@ Inicia el análisis. Responde en JSON estricto."""
         safe, reason = validate_command(cmd, target_url)
         if not safe:
             publish_fn(f"[BLOCKED] Comando rechazado: {reason}")
+            _audit(iteration=iterations, command=cmd, decision='blocked',
+                   reason=reason, exit_code=None, output_excerpt=None)
             history.append({
                 'iter': iterations,
                 'reasoning': reasoning,
@@ -565,6 +602,8 @@ Inicia el análisis. Responde en JSON estricto."""
         publish_fn(f"[CMD:{risk}] $ {cmd}")
 
         output = execute_shell_command(cmd, timeout=cmd_timeout)
+        _audit(iteration=iterations, command=cmd, decision='allowed',
+               reason=None, exit_code=None, output_excerpt=output[:500])
 
         for line in output.split('\n')[:25]:
             if line.strip():
@@ -578,7 +617,18 @@ Inicia el análisis. Responde en JSON estricto."""
             'output': output,
         })
 
-    if not final_result:
+    if aborted:
+        last_cmd = history[-1]['cmd'] if history else ''
+        final_result = final_result or {
+            'estado': 'inconcluso',
+            'resumen': f'Run abortado por el operador tras {iterations} iteración(es).',
+            'evidencia_tecnica': 'Ver logs de ejecución.',
+            'impacto_negocio': 'No determinado — run interrumpido.',
+            'comando_clave': last_cmd,
+            'recomendacion_mitigacion': 'Relanzar el run si se desea completar el análisis.',
+        }
+        final_result['aborted'] = True
+    elif not final_result:
         publish_fn(f"[WARN] Límite de {max_iter} iteraciones alcanzado sin conclusión")
         last_cmd = history[-1]['cmd'] if history else ''
         final_result = {

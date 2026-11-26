@@ -5,6 +5,54 @@ El detalle técnico de cada fase está en el README (secciones **Seguridad — F
 y **Autenticación**). El plan completo por fases está en `Plan_Desarrollo_Anubis.pdf`
 (fuera del repo).
 
+## [Fase 2 — en curso] — 2026-11-26
+
+Aislamiento del Vector Agent. El agente ejecuta comandos propuestos por una IA
+cuyas instrucciones pueden venir manipuladas por el target (prompt injection);
+el objetivo es que una evasión no alcance el host, los secretos ni los servicios
+internos, y que todo quede auditado y sea abortable.
+
+**Añadido**
+- `deploy/setup_agent_sandbox.sh`: crea el usuario de sistema `anubis-agent`, su
+  carpeta de trabajo, la regla sudoers (el backend solo puede bajar a ese usuario)
+  y la tabla nftables por UID que bloquea loopback, servicios internos
+  (Redis/PostgreSQL/ZAP/backend), metadatos cloud y, opcional, redes privadas.
+  Idempotente, con `--check` (diagnóstico) y `--uninstall`.
+- `backend/sandbox_exec.py`: runner que ejecuta cada comando dentro de
+  bubblewrap (sin acceso al home ni al repo; solo `/usr` y `/etc` en RO, un
+  `/work` efímero por run), con timeout que mata todo el árbol de procesos.
+- `backend/sandbox_preflight.py`: el agente se niega a ejecutar si el sandbox no
+  está montado (`ANUBIS_SANDBOX_MODE=required`); `disabled` solo para desarrollo.
+- Tabla `agent_command_audit` (append-only): cada comando del agente (permitido o
+  rechazado), con autorización, usuario, resultado y fragmento de salida.
+- Endpoint `POST /attack/vector-run/{id}/abort` y abort cooperativo (el agente lo
+  revisa entre iteraciones); `time_limit`/`soft_time_limit` de Celery en el run.
+- `backend/command_policy.py` + `backend/tests/test_command_policy.py`:
+  validador por argv con allowlist de flags (rechazo por defecto). Motor
+  `check_argv()` funcional y con tests (34/34). Rellenas: echo, cat, head, grep,
+  curl, wget, openssl, testssl.sh, sslyze. Bloqueadas por defecto (solo la
+  URL/host en scope, sin flags): sqlmap, commix, hydra, wpscan, gobuster, dirb,
+  wfuzz, ffuf, nuclei — se abren a mano. `POLICY_READY=False` hasta integrarlo.
+- Columnas `vector_runs.abort_requested` y `vector_runs.authorized_target_id`.
+
+**Cambiado**
+- La intrusividad y los módulos permitidos los fija la **autorización del
+  servidor** (`resolve_authorization`), no el JSON del vector que manda el cliente.
+  Si hay varias autorizaciones vigentes, gana la más restrictiva.
+
+**Pendiente de completar a mano**
+- Revisar la allowlist de las herramientas seguras y abrir los flags que quieras
+  de las dual-use en `command_policy.py` (cada una viene bloqueada), añadiendo
+  sus casos en el test. Luego conectar `check_argv` + `sandbox_exec` en
+  `vector_agent.py` (ver nota "INTEGRACIÓN FASE 2") y poner `POLICY_READY=True`.
+
+**Verificación**
+- Runner bubblewrap: aísla el home, ejecuta herramientas y respeta el timeout.
+- `manual_scope_audit_check.py`: 6/6 (resolución de autorización, la más
+  restrictiva gana, expiradas descartadas, auditoría append-only).
+- Preflight detecta correctamente el sandbox ausente. Todo compila; tablas y
+  columnas se crean al arrancar.
+
 ## [Fases 0 y 1] — 2026-11-25
 
 ### Fase 0 — Configuración y secretos
