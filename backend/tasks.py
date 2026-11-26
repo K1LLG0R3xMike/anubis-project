@@ -476,17 +476,28 @@ def check_and_run_schedules():
     try:
         schedules = db.query(Schedule).all()
         for schedule in schedules:
+          # Cada schedule en su propio try: una fecha inválida en uno NO debe
+          # abortar el resto (antes el try englobaba todo el bucle).
+          try:
             # Evitar doble disparo en el mismo minuto
             if schedule.last_run == current_minute:
                 continue
 
-            scheduled_dt = datetime.fromisoformat(schedule.scheduled_at)
+            try:
+                scheduled_dt = datetime.fromisoformat(schedule.scheduled_at)
+            except (ValueError, TypeError):
+                print(f"[Beat] Schedule {schedule.id} con fecha inválida "
+                      f"({schedule.scheduled_at!r}) — se ignora")
+                continue
+            # Normalizar a naive (comparamos contra datetime.now() naive)
+            if scheduled_dt.tzinfo is not None:
+                scheduled_dt = scheduled_dt.replace(tzinfo=None)
             should_run = False
 
             if schedule.repeat == 'once':
-                window_start = now.replace(second=0, microsecond=0)
-                window_end = window_start + timedelta(minutes=1)
-                should_run = window_start <= scheduled_dt < window_end
+                # Dispara si la hora programada ya llegó (o pasó): así un 'once'
+                # no se pierde si beat no corrió justo en ese minuto exacto.
+                should_run = scheduled_dt <= now
             elif schedule.repeat == 'daily':
                 should_run = (scheduled_dt.hour == now.hour and
                               scheduled_dt.minute == now.minute)
@@ -534,6 +545,10 @@ def check_and_run_schedules():
             else:
                 schedule.last_run = current_minute
             db.commit()
+          except Exception as se:
+            # Un fallo procesando UN schedule no debe tumbar los demás.
+            db.rollback()
+            print(f"[Beat] Error procesando schedule {getattr(schedule, 'id', '?')}: {se}")
 
     except Exception as e:
         print(f"[Beat] Error en check_and_run_schedules: {e}")

@@ -1769,15 +1769,24 @@ def list_vector_runs(estado: Optional[str] = None, target_id: Optional[int] = No
 @app.websocket("/ws/scan/{module}/{target_id}")
 async def scan_log_ws(websocket: WebSocket, module: str, target_id: str):
     """Streaming de logs de un escaneo individual en tiempo real."""
+    import asyncio
     import redis.asyncio as aioredis
+    IDLE_TIMEOUT = 600  # cierra si no llegan mensajes (antes listen() colgaba sin [DONE])
     await websocket.accept()
     r = aioredis.Redis(host='localhost', port=6379, db=2, decode_responses=True)
     pubsub = r.pubsub()
     channel = f"anubis:scan:{module}:{target_id}"
     await pubsub.subscribe(channel)
     try:
-        async for message in pubsub.listen():
+        last_activity = asyncio.get_event_loop().time()
+        while True:
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+            if message is None:
+                if asyncio.get_event_loop().time() - last_activity > IDLE_TIMEOUT:
+                    break
+                continue
             if message["type"] == "message":
+                last_activity = asyncio.get_event_loop().time()
                 data = message["data"]
                 await websocket.send_text(data)
                 if "[DONE]" in data or "[ERROR]" in data:
@@ -1806,15 +1815,19 @@ async def vector_run_ws(websocket: WebSocket, run_id: int):
     pubsub = r.pubsub()
     await pubsub.subscribe(f"anubis:vector:run:{run_id}")
     try:
+        # get_message(timeout=1.0) BLOQUEA hasta 1s esperando mensaje (antes
+        # get_message() devolvía None al instante → wait_for nunca vencía y el
+        # bucle giraba cada 50ms para siempre). Se corta tras IDLE_TIMEOUT de
+        # silencio o al recibir [DONE].
+        last_activity = asyncio.get_event_loop().time()
         while True:
-            try:
-                message = await asyncio.wait_for(pubsub.get_message(ignore_subscribe_messages=True), timeout=IDLE_TIMEOUT)
-            except asyncio.TimeoutError:
-                break
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if message is None:
-                await asyncio.sleep(0.05)
+                if asyncio.get_event_loop().time() - last_activity > IDLE_TIMEOUT:
+                    break
                 continue
             if message["type"] == "message":
+                last_activity = asyncio.get_event_loop().time()
                 data = message["data"]
                 await websocket.send_text(data)
                 if "[DONE]" in data:
@@ -1852,15 +1865,17 @@ async def attack_websocket(websocket: WebSocket, run_id: int):
     pubsub = r.pubsub()
     await pubsub.subscribe(f"anubis:attack:run:{run_id}")
     try:
+        # get_message(timeout=1.0) bloquea hasta 1s (antes giraba cada 50ms sin
+        # vencer nunca el idle timeout). Corta tras IDLE_TIMEOUT o al ver [DONE].
+        last_activity = asyncio.get_event_loop().time()
         while True:
-            try:
-                message = await asyncio.wait_for(pubsub.get_message(ignore_subscribe_messages=True), timeout=IDLE_TIMEOUT)
-            except asyncio.TimeoutError:
-                break
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if message is None:
-                await asyncio.sleep(0.05)
+                if asyncio.get_event_loop().time() - last_activity > IDLE_TIMEOUT:
+                    break
                 continue
             if message["type"] == "message":
+                last_activity = asyncio.get_event_loop().time()
                 data = message["data"]
                 await websocket.send_text(data)
                 if "[DONE]" in data:

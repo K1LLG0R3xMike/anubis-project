@@ -328,7 +328,9 @@ def run_zap_engine(target_url, exclude_media=True):
             print(f"[!] No se pudo extraer/guardar alertas de {target_url}: {save_err}")
 
     update_db_status(target_url, "ZAP: Escaneo Finalizado ✅")
-    print(f"✅ Reporte guardado en: {output_file}")
+    # (antes había aquí un print con output_file, variable local de
+    #  _extract_and_save_alerts → NameError que marcaba como error cada escaneo
+    #  ZAP completo exitoso. El mensaje ya se imprime dentro de esa función.)
 
 if __name__ == "__main__":
     start_zap()

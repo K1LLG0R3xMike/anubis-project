@@ -5,6 +5,36 @@ El detalle técnico de cada fase está en el README (secciones **Seguridad — F
 y **Autenticación**). El plan completo por fases está en `Plan_Desarrollo_Anubis.pdf`
 (fuera del repo).
 
+## [Fase 3 — en curso] — 2026-11-26
+
+Bugs funcionales de la revisión. Primera tanda:
+
+**Arreglado**
+- `scripts/owasp.py`: `NameError` (`output_file`) al final de `run_zap_engine`
+  que marcaba como error CADA escaneo ZAP completo exitoso. Se elimina el print
+  sobrante (el mensaje ya se imprime dentro de `_extract_and_save_alerts`).
+- Frontend `Dashboard.jsx`: "Lanzar" escaneaba TODOS los targets (`/run-${mod}`);
+  ahora usa `/run-individual/${mod}` sobre el target recién creado.
+- Frontend `AttackSchedule.jsx`: enviaba un payload que el backend no acepta
+  (`{target_id, frequency, time}`) → 422 silencioso. Ahora manda
+  `{target_ids, modules, scheduled_at, repeat}`. Corregida la visualización
+  (leía `s.frequency`/`s.time`/`s.target_id`, que no existen) y los `catch {}`
+  vacíos (ahora informan del error).
+- Scheduler (`tasks.py check_and_run_schedules`): (1) una fecha inválida en un
+  schedule ya no aborta el procesado de los demás (cada uno en su try/except);
+  (2) los schedules `once` ya no se pierden si Beat no corre en ese minuto exacto
+  (se disparan si la hora ya pasó). Normalización naive/aware de la fecha.
+- WebSockets (`/ws/vector-run`, `/ws/attack`, `/ws/scan`): hacían busy-poll cada
+  50ms y el idle timeout nunca vencía (`get_message()` devolvía `None` al
+  instante). Ahora `get_message(timeout=1.0)` bloquea de verdad y el timeout de
+  600s funciona; `/ws/scan` ya no se cuelga si nunca llega `[DONE]`.
+
+**Pendiente en Fase 3** (ver Anubis_Pendientes.txt)
+- kill-all (cobertura de herramientas y grupos de procesos) y locks huérfanos;
+  saneo de nombres de archivo de reportes; SSRF en /run-individual; fuente única
+  de targets (BD vs sitios.txt); vía DAG de Attack (eliminar o implementar);
+  optimización de arranque de herramientas (ZAP headless, heap JVM, hilos).
+
 ## [Fase 2 — en curso] — 2026-11-26
 
 Aislamiento del Vector Agent. El agente ejecuta comandos propuestos por una IA
