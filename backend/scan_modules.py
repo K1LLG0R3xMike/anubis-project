@@ -12,9 +12,10 @@ valid_modules, _MODULE_TOOL_LABELS) que había que editar a mano una por una.
 import os
 from sqlalchemy.orm import Session
 import models
+import config
 
-SCRIPTS_FULL_DIR = "/home/anubis/AnubisProject/scripts"
-SCRIPTS_INDIVIDUAL_DIR = "/home/anubis/AnubisProject/script_induvidual"
+SCRIPTS_FULL_DIR = config.SCRIPTS_FULL_DIR
+SCRIPTS_INDIVIDUAL_DIR = config.SCRIPTS_INDIVIDUAL_DIR
 
 # Helpers compartidos que importan los scripts de escaneo — no son módulos en sí.
 _EXCLUDED_FILES = {"db_findings.py", "__init__.py"}

@@ -9,12 +9,13 @@
 # las que ya quedaron viejas y no están en uso, para no acumularlas sin límite.
 #
 # Uso:
-#   Cron (diario): 0 4 * * * /home/anubis/AnubisProject/scripts/cleanup_zap_sessions.sh
-#   Manual:        bash /home/anubis/AnubisProject/scripts/cleanup_zap_sessions.sh
+#   Cron (diario): 0 4 * * * /ruta/al/proyecto/scripts/cleanup_zap_sessions.sh
+#   Manual:        bash scripts/cleanup_zap_sessions.sh
 
 RETENTION_DAYS=3
-SESSION_DIR="/home/anubis/.ZAP/session"
-LOG_FILE="/home/anubis/AnubisProject/logs/cleanup_zap_sessions.log"
+PROJECT_DIR="${ANUBIS_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+SESSION_DIR="${ZAP_SESSION_DIR:-$HOME/.ZAP/session}"
+LOG_FILE="${PROJECT_DIR}/logs/cleanup_zap_sessions.log"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"

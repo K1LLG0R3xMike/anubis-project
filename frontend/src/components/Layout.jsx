@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { API_BASE, clearToken } from '../api';
 import { useMode } from '../context/ModeContext';
 
 const SCAN_THEME = {
@@ -45,11 +46,11 @@ export default function Layout({ children }) {
   }, [T.bodyBg]);
 
   useEffect(() => {
-    axios.get(`http://127.0.0.1:8000/targets/?nocache=${Date.now()}`)
+    axios.get(`${API_BASE}/targets/?nocache=${Date.now()}`)
       .then(r => setTargetCount(r.data.length))
       .catch(() => {});
     const iv = setInterval(() => {
-      axios.get(`http://127.0.0.1:8000/targets/?nocache=${Date.now()}`)
+      axios.get(`${API_BASE}/targets/?nocache=${Date.now()}`)
         .then(r => setTargetCount(r.data.length))
         .catch(() => {});
     }, 10000);
@@ -105,7 +106,10 @@ export default function Layout({ children }) {
 
   const isActive = (path) => location.pathname === path;
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    // Revoca el token en el servidor (todas las sesiones); si falla, igual sale.
+    try { await axios.post(`${API_BASE}/auth/logout`); } catch { /* sin conexión: logout local */ }
+    clearToken();
     localStorage.clear();
     window.location.href = '/login';
   };

@@ -1,7 +1,6 @@
 from celery import Celery
 from celery.signals import worker_ready
 from kombu import Queue
-import subprocess
 
 # Configuración con Redis
 celery_app = Celery(
@@ -58,15 +57,3 @@ def reset_stuck_analyzing_reports(sender, **kwargs):
         db.close()
     except Exception as e:
         print(f"[celery_app] Could not reset stuck reports on startup: {e}")
-
-
-@celery_app.task
-def run_scan_task(module_type):
-    # Aquí es donde Celery ejecuta tus scripts actuales
-    script_path = f"/home/anubis/AnubisProject/scripts/{module_type}.py"
-    try:
-        process = subprocess.Popen(['python3', script_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        stdout, stderr = process.communicate()
-        return f"Escaneo {module_type} completado con éxito"
-    except Exception as e:
-        return f"Error en {module_type}: {str(e)}"

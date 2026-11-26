@@ -3,17 +3,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.orm import Session
 import models, database
+import config
+import auth
 from tasks import run_full_scan, run_individual_scan, analyze_report_with_ai
 from scan_modules import discover_modules, module_label, get_module_queue, set_module_queue
 from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 from typing import List, Optional, Literal
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 import subprocess
 import json
 import shutil
 import hashlib
+import re
 import redis as redis_lib
 import time
 from io import BytesIO
@@ -75,17 +78,27 @@ with engine.connect() as conn:
     conn.execute(text("ALTER TABLE reports ADD COLUMN IF NOT EXISTS generated_at TIMESTAMP WITH TIME ZONE;"))
     # Attack module: columna confidence en findings para retroalimentación del orquestador
     conn.execute(text("ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence FLOAT;"))
+    # Fase 1: usuario que lanzó cada vector run
+    conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);"))
     conn.commit()
 
+# Fase 1: primer usuario desde .env si la tabla users está vacía
+auth.bootstrap_admin()
+
 app = FastAPI()
+
+# Autenticación obligatoria en todo (HTTP, /reports estáticos y WebSockets).
+# Se registra ANTES que CORS para quedar por dentro: así los 401 llevan
+# cabeceras CORS y los preflight OPTIONS los resuelve CORS.
+app.add_middleware(auth.AuthMiddleware)
 
 # Configuraci�n de CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=config.CORS_ORIGINS,   # ANUBIS_CORS_ORIGINS en .env
+    allow_credentials=False,             # el token va en cabecera, no en cookies
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Handler explícito para que los errores (incluyendo 500) lleven headers CORS.
@@ -99,26 +112,33 @@ from attack_models import AuthorizedTarget, AttackRun, AttackResult
 from attack_schemas import AuthorizedTargetCreate, AttackRunCreate, AttackPlan
 from attack_planner import plan_from_target
 
+def _cors_headers(request) -> dict:
+    """Los 500 los gestiona ServerErrorMiddleware, que queda fuera de CORS:
+    se añade la cabecera a mano, pero solo para orígenes permitidos."""
+    origin = request.headers.get("origin", "").rstrip("/")
+    return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin in config.CORS_ORIGINS else {}
+
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request, exc):
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
-        headers={"Access-Control-Allow-Origin": "*"},
+        headers={**(getattr(exc, "headers", None) or {}), **_cors_headers(request)},
     )
 
 @app.exception_handler(Exception)
 async def generic_exception_handler(request, exc):
     import traceback
     traceback.print_exc()
+    # No se devuelve str(exc): filtraba detalles internos (SQL, rutas, etc.).
     return JSONResponse(
         status_code=500,
-        content={"detail": str(exc)},
-        headers={"Access-Control-Allow-Origin": "*"},
+        content={"detail": "Error interno del servidor (ver logs del backend)"},
+        headers=_cors_headers(request),
     )
 
 # --- CONFIGURACI�N DE RUTAS Y MONTAJES EST�TICOS ---
-BASE_PATH = "/home/anubis/AnubisProject/reports"
+BASE_PATH = config.REPORTS_DIR
 
 def ensure_path(path):
     if not os.path.exists(path):
@@ -164,25 +184,77 @@ def create_target(target: TargetCreate, db: Session = Depends(database.get_db)):
     db.refresh(db_target)
     
     try:
-        with open("/home/anubis/AnubisProject/reports/sitios.txt", "a") as f:
+        with open(config.TARGETS_FILE, "a") as f:
             f.write(f"{target.url}\n")
     except Exception as e:
         print(f"Error escribiendo sitios.txt: {e}")
         
     return db_target
 
+# ─── Autenticación (Fase 1) ───────────────────────────────────────────────────
+# AuthMiddleware (auth.py) exige JWT en todas las rutas salvo /login. Estos
+# endpoints solo emiten, validan y revocan tokens.
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
 @app.post("/login")
-def login(data: dict):
-    if data.get("username") == "admin" and data.get("password") == "anubis2026":
-        return {"token": "token-anubis-2026"}
-    raise HTTPException(status_code=401, detail="Credenciales incorrectas")
+def login(data: LoginIn, request: Request, db: Session = Depends(database.get_db)):
+    ip = _client_ip(request)
+    wait = auth.login_limiter.retry_after(ip)
+    if wait:
+        raise HTTPException(status_code=429, detail=f"Demasiados intentos fallidos. Reintenta en {wait} s.",
+                            headers={"Retry-After": str(wait)})
+    user = auth.authenticate(db, data.username, data.password)
+    if not user:
+        auth.login_limiter.record_failure(ip)
+        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
+    auth.login_limiter.reset(ip)
+    user.last_login = datetime.now(timezone.utc)
+    db.commit()
+    return {"token": auth.create_token(user), "username": user.username,
+            "expires_in": config.JWT_EXPIRE_MINUTES * 60}
 
 @app.get("/verify-token")
 def verify_token(request: Request):
-    auth = request.headers.get("Authorization", "")
-    if auth == "Bearer token-anubis-2026":
-        return {"valid": True}
-    raise HTTPException(status_code=401, detail="Token inválido")
+    # Si llega aquí, AuthMiddleware ya validó el token.
+    return {"valid": True, "username": auth.current_user(request)["username"]}
+
+@app.get("/auth/me")
+def auth_me(request: Request, db: Session = Depends(database.get_db)):
+    user = db.get(models.User, auth.current_user(request)["id"])
+    return {"id": user.id, "username": user.username,
+            "created_at": user.created_at, "last_login": user.last_login}
+
+@app.post("/auth/change-password")
+def auth_change_password(data: ChangePasswordIn, request: Request, db: Session = Depends(database.get_db)):
+    user = db.get(models.User, auth.current_user(request)["id"])
+    if not auth.verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="La contraseña actual no es correcta")
+    try:
+        auth.validate_new_password(data.new_password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    user.password_hash = auth.hash_password(data.new_password)
+    user.token_version += 1          # invalida todas las sesiones anteriores
+    db.commit()
+    return {"token": auth.create_token(user)}
+
+@app.post("/auth/logout")
+def auth_logout(request: Request, db: Session = Depends(database.get_db)):
+    """Revoca todos los tokens del usuario (logout en todos los dispositivos)."""
+    user = db.get(models.User, auth.current_user(request)["id"])
+    user.token_version += 1
+    db.commit()
+    return {"ok": True}
 
 @app.delete("/targets/{target_id}")
 def delete_target(target_id: int, db: Session = Depends(database.get_db)):
@@ -222,7 +294,7 @@ def delete_target(target_id: int, db: Session = Depends(database.get_db)):
     db.delete(target)
     db.commit()
 
-    ruta_txt = "/home/anubis/AnubisProject/reports/sitios.txt"
+    ruta_txt = config.TARGETS_FILE
     if os.path.exists(ruta_txt):
         try:
             with open(ruta_txt, "r") as f:
@@ -619,16 +691,23 @@ async def upload_script(
     file: UploadFile = File(...),
     destination: str = Form(...),
 ):
-    if not file.filename.endswith(".py"):
-        raise HTTPException(status_code=400, detail="Solo se permiten archivos .py")
+    # Deshabilitado por defecto: subir un .py equivale a ejecutar código en el
+    # servidor (los workers lo corren con /run-*). Solo activar con
+    # ANUBIS_ENABLE_SCRIPT_UPLOAD=true cuando la API tenga auth real (Fase 1).
+    if not config.ENABLE_SCRIPT_UPLOAD:
+        raise HTTPException(status_code=403, detail="La subida de scripts está deshabilitada (ANUBIS_ENABLE_SCRIPT_UPLOAD)")
+    # Solo el nombre base: impide path traversal (../backend/main.py).
+    filename = os.path.basename(file.filename or "")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.py", filename):
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido: solo .py con letras, números, _ . -")
     if destination not in ("full", "individual"):
         raise HTTPException(status_code=400, detail="destination debe ser 'full' o 'individual'")
     dest_dir = SCRIPTS_FULL_DIR if destination == "full" else SCRIPTS_INDIVIDUAL_DIR
     os.makedirs(dest_dir, exist_ok=True)
-    dest_path = os.path.join(dest_dir, file.filename)
+    dest_path = os.path.join(dest_dir, filename)
     with open(dest_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
-    return {"message": f"Script '{file.filename}' guardado", "path": dest_path}
+    return {"message": f"Script '{filename}' guardado", "path": dest_path}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -967,7 +1046,7 @@ def _parse_md_blocks(text: str) -> list:
 
 # ─── DOCX BUILDER ─────────────────────────────────────────────────────────────
 
-DOCX_TEMPLATE = "/home/anubis/AnubisProject/Pruebas Hardening OpenClaw.docx"
+DOCX_TEMPLATE = config.DOCX_TEMPLATE
 
 _SEV_LABEL_ES = {
     "critical": "CRÍTICO", "high": "ALTO",
@@ -1440,7 +1519,7 @@ def _serialize_auth(a: AuthorizedTarget) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/attack/runs", status_code=201)
-def create_attack_run(data: AttackRunCreate, db: Session = Depends(database.get_db)):
+def create_attack_run(data: AttackRunCreate, request: Request, db: Session = Depends(database.get_db)):
     target = db.query(models.Target).filter(models.Target.id == data.target_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="Target no encontrado")
@@ -1465,6 +1544,7 @@ def create_attack_run(data: AttackRunCreate, db: Session = Depends(database.get_
         intrusiveness=data.intrusiveness,
         status="planned",
         abort_requested=False,
+        created_by=auth.current_user(request)["username"],
     )
     db.add(run)
     db.commit()
@@ -1585,7 +1665,7 @@ class VectorRunCreate(BaseModel):
 
 
 @app.post("/attack/vector-run")
-def create_vector_run(body: VectorRunCreate, db: Session = Depends(database.get_db)):
+def create_vector_run(body: VectorRunCreate, request: Request, db: Session = Depends(database.get_db)):
     from tasks import run_vector_agent_task
     run = models.VectorRun(
         target_id     = body.target_id,
@@ -1595,6 +1675,7 @@ def create_vector_run(body: VectorRunCreate, db: Session = Depends(database.get_
         instructions  = body.instructions or '',
         vector_json   = json.dumps(body.vector, ensure_ascii=False),
         status        = 'pending',
+        created_by    = auth.current_user(request)["username"],
     )
     db.add(run)
     db.commit()

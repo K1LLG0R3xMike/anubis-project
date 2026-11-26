@@ -10,9 +10,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db_findings import save_findings
 
 # --- CONFIGURACION ---
-REPORTS_DIR = "/home/anubis/AnubisProject/reports/waf"
-TARGETS_FILE = "/home/anubis/AnubisProject/reports/sitios.txt"
-DATABASE_URL = "postgresql://admin:Malware2030$@localhost:5432/ciber_db"
+# Rutas y secretos desde backend/config.py (.env) — ver backend/.env.example
+import os as _os, sys as _sys
+_sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'backend'))
+import config  # noqa: E402
+
+REPORTS_DIR = config.report_dir("waf")
+TARGETS_FILE = config.TARGETS_FILE
+DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 def update_db(url, waf_name):
     try:

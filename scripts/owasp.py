@@ -15,19 +15,24 @@ from db_findings import save_findings
 # --- CONFIGURACIÓN INTEGRADA ---
 ZAP_PATH = "zaproxy"
 ZAP_API_URL = "http://127.0.0.1:9090"
-API_KEY = "b57r80eafoogrcivehpv83qgp0"
+# Rutas y secretos desde backend/config.py (.env) — ver backend/.env.example
+import os as _os, sys as _sys
+_sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'backend'))
+import config  # noqa: E402
+
+API_KEY = config.require("ZAP_API_KEY", config.ZAP_API_KEY)
 ZAP_SCAN_POLICY = "Default Policy"
 # Sesión nueva en cada arranque del daemon (ver start_zap): reusar la sesión
 # default ("untitled1") la deja crecer sin límite entre reinicios hasta que
 # ZAP se autoapaga solo por uso de memoria — pasó en producción con una sesión
 # de 14.6 GB nunca reiniciada desde abril. La limpieza de sesiones viejas la
 # hace scripts/cleanup_zap_sessions.sh vía cron, no este script.
-ZAP_SESSION_DIR = "/home/anubis/.ZAP/session"
+ZAP_SESSION_DIR = config.ZAP_SESSION_DIR
 
 # Rutas estándar de tu proyecto
-REPORTS_DIR = "/home/anubis/AnubisProject/reports/zap" # Carpeta para los JSON de ZAP
-TARGETS_FILE = "/home/anubis/AnubisProject/reports/sitios.txt"
-DATABASE_URL = "postgresql://admin:Malware2030$@localhost:5432/ciber_db"
+REPORTS_DIR = config.report_dir("zap") # Carpeta para los JSON de ZAP
+TARGETS_FILE = config.TARGETS_FILE
+DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 os.makedirs(REPORTS_DIR, exist_ok=True)
 

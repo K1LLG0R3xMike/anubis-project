@@ -32,8 +32,13 @@ echo "==> Instalando dependencias del backend"
 
 # ── Backend: .env ────────────────────────────────────────────────────────────
 if [ ! -f "$APP_DIR/backend/.env" ]; then
-    cp "$APP_DIR/backend/.env.example" "$APP_DIR/backend/.env"
-    echo "!! Se creó backend/.env desde .env.example — completá las credenciales antes de arrancar los servicios."
+    # Cada <GENERAR> se reemplaza por un secreto aleatorio distinto (hex: seguro dentro de DATABASE_URL).
+    python3 -c 'import secrets,sys; s=open(sys.argv[1]).read()
+while "<GENERAR>" in s: s=s.replace("<GENERAR>", secrets.token_hex(24), 1)
+open(sys.argv[2],"w").write(s)' "$APP_DIR/backend/.env.example" "$APP_DIR/backend/.env"
+    chmod 600 "$APP_DIR/backend/.env"
+    echo "!! Se creó backend/.env con secretos aleatorios. Crea el usuario/BD de PostgreSQL con la"
+    echo "   contraseña de DATABASE_URL (ver README → Configuración) y añade tu API key de IA."
 fi
 
 # ── Frontend: dependencias ───────────────────────────────────────────────────
