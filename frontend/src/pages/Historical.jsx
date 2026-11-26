@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 
-const BASE = 'http://127.0.0.1:8000';
+import { API_BASE as BASE } from '../api';
 
 const MODULE_COLORS = {
   waf:     { text: 'text-error',     bg: 'bg-error/15',     border: 'border-error/40',     dot: '#ff6e84' },

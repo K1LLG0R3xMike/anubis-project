@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 
-const BASE = 'http://127.0.0.1:8000';
+import { API_BASE as BASE } from '../api';
 
 const SCAN_MODULES = [
   { id: 'waf',     label: 'WAF Detector',     icon: 'security',      color: '#ff6e84', bgCls: 'bg-error/20 border-error/40',         textCls: 'text-error'     },

@@ -96,10 +96,11 @@ def _stream_subprocess(cmd: list, channel: str, timeout: int = 4500) -> int:
     return proc.returncode
 
 from scan_modules import discover_modules
+import config
 
 @celery_app.task(name="tasks.run_full_scan")
 def run_full_scan(module_type: str):
-    scripts_dir = "/home/anubis/AnubisProject/scripts"
+    scripts_dir = config.SCRIPTS_FULL_DIR
     script_name = discover_modules().get(module_type, {}).get("script_full")
     if not script_name:
         return f"Módulo {module_type} no reconocido"
@@ -117,7 +118,7 @@ def run_full_scan(module_type: str):
 
 @celery_app.task(name="tasks.run_individual_scan")
 def run_individual_scan(module_type: str, target_url: str, target_id: int = None, exclude_media: bool = True):
-    scripts_dir = "/home/anubis/AnubisProject/script_induvidual"
+    scripts_dir = config.SCRIPTS_INDIVIDUAL_DIR
     script_name = discover_modules().get(module_type, {}).get("script_individual")
     if not script_name:
         return f"Módulo {module_type} no reconocido"
@@ -147,7 +148,7 @@ def run_individual_scan(module_type: str, target_url: str, target_id: int = None
 @celery_app.task(name="tasks.run_sequential_scan")
 def run_sequential_scan(module_type: str, target_urls: list):
     """Ejecuta un módulo sobre varios targets de forma secuencial (uno tras otro)."""
-    scripts_dir = "/home/anubis/AnubisProject/script_induvidual"
+    scripts_dir = config.SCRIPTS_INDIVIDUAL_DIR
     script_name = discover_modules().get(module_type, {}).get("script_individual")
     if not script_name:
         return f"Módulo {module_type} no reconocido"
@@ -274,7 +275,7 @@ def run_vector_agent_task(self, run_id: int):
             modules_map.setdefault(f.module, []).append(f)
 
         ctx_parts = []
-        reports_base = '/home/anubis/AnubisProject/reports'
+        reports_base = config.REPORTS_DIR
         import re as _re
         _n = target.name.lower().strip()
         for _a, _b in [('á','a'),('é','e'),('í','i'),('ó','o'),('ú','u'),('ñ','n')]:

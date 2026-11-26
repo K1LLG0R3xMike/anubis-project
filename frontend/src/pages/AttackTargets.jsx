@@ -5,7 +5,7 @@ import LiveTerminal from '../components/LiveTerminal';
 import EvidenceGallery from '../components/EvidenceGallery';
 import CeleryMonitorPanel from '../components/CeleryMonitorPanel';
 
-const BASE = 'http://127.0.0.1:8000';
+import { API_BASE as BASE, WS_BASE } from '../api';
 
 const R = {
   primary:       '#FF3131',
@@ -139,7 +139,6 @@ export default function AttackTargets() {
   const [vectorRunId, setVectorRunId]       = useState(null);
   const [vectorRunResult, setVectorRunResult] = useState(null);
 
-  const WS_BASE = 'ws://127.0.0.1:8000';
 
   const launchVectorRun = useCallback(async (mode) => {
     if (!selected || !vectorModal) return;

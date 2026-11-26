@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-const WS_BASE = 'ws://127.0.0.1:8000';
+import { WS_BASE, withToken } from '../api';
 
 function getLineStyle(text) {
   if (text.includes('[DONE]'))  return '#4ade80';
@@ -31,7 +31,7 @@ export default function LiveTerminal({ runId, wsUrl }) {
     }
 
     setLines([{ time: now(), text: `Conectando a run #${runId}…` }]);
-    const ws = new WebSocket(wsUrl || `${WS_BASE}/ws/attack/${runId}`);
+    const ws = new WebSocket(withToken(wsUrl || `${WS_BASE}/ws/attack/${runId}`));
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -56,7 +56,7 @@ export default function LiveTerminal({ runId, wsUrl }) {
       ws.close();
       wsRef.current = null;
     };
-  }, [runId]);
+  }, [runId, wsUrl]);
 
   // Auto-scroll al último mensaje
   useEffect(() => {

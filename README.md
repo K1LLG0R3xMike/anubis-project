@@ -20,7 +20,8 @@ Plataforma de orquestación de escaneos de seguridad web con análisis IA. Gesti
 12. [Modo Ataque — UI](#modo-ataque--ui)
 13. [Anubis Attack — Arquitectura del Módulo de Explotación](#anubis-attack--arquitectura-del-módulo-de-explotación)
     - [Agente de Vectores IA](#7-agente-de-vectores-ia-vector_agentpy)
-14. [Limitaciones Conocidas](#limitaciones-conocidas)
+14. [Seguridad — Fase 0](#seguridad--fase-0) · [Fase 1](#seguridad--fase-1)
+15. [Limitaciones Conocidas](#limitaciones-conocidas)
 
 ---
 
@@ -149,7 +150,7 @@ AnubisProject/
 ```bash
 cd backend
 source venv/bin/activate
-uvicorn main:app --host 0.0.0.0 --port 8000
+uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
 O vía systemd (recomendado):
@@ -165,10 +166,15 @@ systemctl --user start anubis-celery-attack   # attack
 
 #### Autenticación
 
+Todas las rutas salvo `/login` exigen `Authorization: Bearer <jwt>` (WebSockets: `?token=<jwt>`). Ver [Autenticación](#autenticación).
+
 | Método | Ruta | Body | Descripción |
 |--------|------|------|-------------|
-| `POST` | `/login` | `{username, password}` | Devuelve `token-anubis-2026` |
-| `GET` | `/verify-token` | Header: `Authorization: Bearer <token>` | Valida el token |
+| `POST` | `/login` | `{username, password}` | Devuelve `{token, username, expires_in}`. 401 si falla; 429 tras 5 fallos en 5 min por IP |
+| `GET` | `/verify-token` | — | `{valid, username}` si el token es válido |
+| `GET` | `/auth/me` | — | Datos del usuario actual |
+| `POST` | `/auth/change-password` | `{current_password, new_password}` | Cambia la contraseña (mín. 12), revoca las demás sesiones y devuelve un token nuevo |
+| `POST` | `/auth/logout` | — | Revoca todos los tokens del usuario |
 
 #### Targets
 
@@ -347,7 +353,7 @@ El logo de la cabecera es un **switch de modo**. Al hacer clic:
 
 | Ruta Scan | Ruta Attack | Archivo(s) | Funcionalidad |
 |-----------|-------------|------------|---------------|
-| `/login` | — | `Login.jsx` | Login. Credenciales: `admin` / `anubis2026` |
+| `/login` | — | `Login.jsx` | Login. Credenciales definidas en `backend/.env` (ver [Autenticación](#autenticación)) |
 | `/dashboard` | `/attack/dashboard` | `Dashboard.jsx` / `AttackDashboard.jsx` | KPIs, targets, hallazgos |
 | `/targets` | `/attack/targets` | `Targets.jsx` / `AttackTargets.jsx` | CRUD targets, escaneo por módulo (lista auto-detectada vía `/system/scan-modules`), subida de scripts, monitor de workers Celery siempre visible junto a la lista. `AttackTargets.jsx` (1169 líneas, la página Attack más grande) además embebe `AttackPlanViewer`, `LiveTerminal`, `EvidenceGallery` y `CeleryMonitorPanel` con tema rojo |
 | `/findings` | `/attack/findings` | `Findings.jsx` / `AttackFindings.jsx` | Findings por target y módulo con severidad. ZAP, Nikto y los módulos genéricos colapsan Low/Informational detrás de un botón "Ver N hallazgos...", mostrando por defecto solo Medium/High/Critical. `AttackFindings.jsx` lista además los `vector_runs` ejecutados, con badge de modo (`quick`/`full`) |
@@ -419,7 +425,7 @@ Dos escaneos de ZAP corriendo a la vez (la cola `heavy` permite concurrencia 2) 
 
 ### Rotación de sesión de ZAP (2026-07-07)
 
-`start_zap()` reusaba la sesión default de ZAP (`untitled1`) indefinidamente entre reinicios del daemon. En producción llegó a pesar **14.6 GB** al no reiniciarse nunca desde el 30 de abril, hasta que el propio ZAP se autoapagó por uso de memoria (monitor interno "Insights", umbral 96%) y descartó la sesión a mitad de un escaneo — sin excepción visible más allá de un error de conexión genérico. Ahora cada arranque del daemon crea una sesión nueva con timestamp (`-newsession /home/anubis/.ZAP/session/anubis_<timestamp>`), y `scripts/cleanup_zap_sessions.sh` (cron diario, `0 4 * * *`) purga las que quedan con más de 3 días, saltando la que esté en uso (detecta el `.lck`).
+`start_zap()` reusaba la sesión default de ZAP (`untitled1`) indefinidamente entre reinicios del daemon. En producción llegó a pesar **14.6 GB** al no reiniciarse nunca desde el 30 de abril, hasta que el propio ZAP se autoapagó por uso de memoria (monitor interno "Insights", umbral 96%) y descartó la sesión a mitad de un escaneo — sin excepción visible más allá de un error de conexión genérico. Ahora cada arranque del daemon crea una sesión nueva con timestamp (`-newsession $ZAP_SESSION_DIR/anubis_<timestamp>`), y `scripts/cleanup_zap_sessions.sh` (cron diario, `0 4 * * *`) purga las que quedan con más de 3 días, saltando la que esté en uso (detecta el `.lck`).
 
 ### Persistencia de resultados aunque el escaneo falle a mitad de camino (2026-07-08)
 
@@ -493,13 +499,13 @@ ZAP mantiene un daemon Java persistente entre escaneos (`anubis-celery-heavy` lo
 #### Activación manual
 
 ```bash
-bash /home/anubis/AnubisProject/scripts/cleanup_tmp.sh
+bash scripts/cleanup_tmp.sh
 ```
 
 #### Ver log de intervenciones
 
 ```bash
-tail -f /home/anubis/AnubisProject/logs/cleanup_tmp.log
+tail -f logs/cleanup_tmp.log
 ```
 
 ---
@@ -508,22 +514,41 @@ tail -f /home/anubis/AnubisProject/logs/cleanup_tmp.log
 
 ### `backend/.env`
 
-```env
-DATABASE_URL=postgresql://admin:<password>@localhost:5432/ciber_db
+Toda la configuración sensible y las rutas viven en `backend/.env` (no versionado) y se leen a través de **`backend/config.py`**, que importan tanto el backend como los scripts de `scripts/` y `script_induvidual/`. No hay credenciales ni rutas absolutas en el código: el proyecto funciona desde cualquier directorio y con cualquier usuario.
 
-# Gemini (proveedor por defecto)
-GEMINI_API_KEY=<clave_primaria>
-GEMINI_API_KEY_2=<clave_fallback>        # opcional, se añaden _3, _4... según necesidad
-GEMINI_MODEL=gemini-2.5-flash
+La plantilla completa está en [`backend/.env.example`](backend/.env.example). `deploy/install.sh` la copia a `backend/.env` reemplazando cada `<GENERAR>` por un secreto aleatorio. Para generarlo a mano:
 
-AI_PROVIDER=gemini                        # opciones: gemini | claude | openai
-
-# Opcional — otros proveedores
-# ANTHROPIC_API_KEY=...
-# CLAUDE_MODEL=claude-sonnet-4-6
-# OPENAI_API_KEY=...
-# OPENAI_MODEL=gpt-4o
+```bash
+python3 -c 'import secrets,sys; s=open(sys.argv[1]).read()
+while "<GENERAR>" in s: s=s.replace("<GENERAR>", secrets.token_hex(24), 1)
+open(sys.argv[2],"w").write(s)' backend/.env.example backend/.env && chmod 600 backend/.env
 ```
+
+| Variable | Obligatoria | Uso |
+|----------|-------------|-----|
+| `DATABASE_URL` | Sí | Conexión PostgreSQL (backend y scripts) |
+| `ANUBIS_ADMIN_USER` / `ANUBIS_ADMIN_PASSWORD` | Solo la primera vez | Crea el primer usuario si la tabla `users` está vacía (contraseña ≥ 12 caracteres) |
+| `ANUBIS_JWT_SECRET` | Sí | Firma de los JWT; cambiarla cierra todas las sesiones |
+| `ANUBIS_JWT_EXPIRE_MINUTES` | No (`720`) | Duración del token |
+| `ANUBIS_LOGIN_MAX_FAILURES` / `ANUBIS_LOGIN_WINDOW_SECONDS` | No (`5` / `300`) | Rate limit del login por IP |
+| `ANUBIS_CORS_ORIGINS` | No (`http://localhost:5173,http://127.0.0.1:5173`) | Orígenes del frontend autorizados |
+| `VITE_API_URL` (en `frontend/.env`) | No (`http://127.0.0.1:8000`) | URL del backend para el frontend |
+| `ZAP_API_KEY` | Sí para el módulo ZAP | Key con la que `owasp.py` arranca y consulta el daemon de ZAP (cualquier valor aleatorio) |
+| `ZAP_SESSION_DIR` | No (`~/.ZAP/session`) | Sesiones de ZAP |
+| `ANUBIS_HOME`, `ANUBIS_REPORTS_DIR`, `ANUBIS_LOGS_DIR`, `ANUBIS_DOCX_TEMPLATE` | No | Rutas; por defecto se derivan de la ubicación del repo |
+| `ANUBIS_ENABLE_SCRIPT_UPLOAD` | No (`false`) | Habilita `POST /upload-script` (ver [Seguridad](#seguridad--fase-0)) |
+| `AI_PROVIDER`, `GEMINI_API_KEY[_2,_3…]`, `GEMINI_MODEL`, `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | Según proveedor | Agente IA |
+
+#### Crear la base de datos con la contraseña del `.env`
+
+```bash
+# Toma la contraseña de DATABASE_URL (postgresql://anubis:<pass>@localhost:5432/anubis_db)
+PASS=$(grep '^DATABASE_URL=' backend/.env | sed -E 's#.*://[^:]+:([^@]+)@.*#\1#')
+sudo -u postgres psql -c "CREATE ROLE anubis LOGIN PASSWORD '$PASS';"
+sudo -u postgres psql -c "CREATE DATABASE anubis_db OWNER anubis;"
+```
+
+Las tablas se crean solas al arrancar el backend (`create_all` en `main.py`).
 
 El agente itera sobre todas las claves `GEMINI_API_KEY*` en orden. Si una falla por quota o error, pasa automáticamente a la siguiente.
 
@@ -615,7 +640,7 @@ Clonar el repo NO configura Celery/Redis/systemd automáticamente — eso vive f
 ./deploy/install.sh
 ```
 
-El script crea el venv del backend, instala `backend/requirements.txt`, corre `npm install` en el frontend, copia `backend/.env.example` a `backend/.env` (hay que completar las credenciales a mano) y genera + habilita los 6 servicios `systemd --user` (`anubis-backend`, `anubis-frontend`, `anubis-celery`, `anubis-celery-heavy`, `anubis-celery-attack`, `anubis-celery-beat`) a partir de los templates en `deploy/systemd/`.
+El script crea el venv del backend, instala `backend/requirements.txt`, corre `npm install` en el frontend, genera `backend/.env` desde `backend/.env.example` con secretos aleatorios (falta crear la BD y añadir la API key de IA) y genera + habilita los 6 servicios `systemd --user` (`anubis-backend`, `anubis-frontend`, `anubis-celery`, `anubis-celery-heavy`, `anubis-celery-attack`, `anubis-celery-beat`) a partir de los templates en `deploy/systemd/`.
 
 ### Con systemd (recomendado)
 
@@ -638,7 +663,7 @@ sudo systemctl start postgresql redis
 
 # Backend
 cd backend && source venv/bin/activate
-uvicorn main:app --host 0.0.0.0 --port 8000
+uvicorn main:app --host 127.0.0.1 --port 8000
 
 # Celery Worker
 celery -A celery_app worker --loglevel=info
@@ -665,12 +690,35 @@ apt install libreoffice-writer          # para conversión DOCX → PDF
 
 ## Autenticación
 
-| Campo | Valor |
-|-------|-------|
-| Usuario | `admin` |
-| Contraseña | `anubis2026` |
-| Token | `token-anubis-2026` (estático) |
-| Header | `Authorization: Bearer token-anubis-2026` |
+Implementada en la Fase 1 (`backend/auth.py`).
+
+- **Usuarios** en la tabla `users`; contraseñas con hash **scrypt** (librería estándar). El primer usuario se crea al arrancar el backend desde `ANUBIS_ADMIN_USER` / `ANUBIS_ADMIN_PASSWORD` si la tabla está vacía.
+- **Sesiones con JWT** (HS256, `ANUBIS_JWT_SECRET`), expiración configurable (12 h por defecto) y campo `ver` = `users.token_version`: cambiar la contraseña, hacer logout, deshabilitar o revocar un usuario invalida al instante todos sus tokens.
+- **`AuthMiddleware` (ASGI)** exige un token válido en **todas** las peticiones HTTP —incluidos los JSON estáticos de `/reports/*`— y en los **WebSockets**, salvo `POST /login` y los preflight `OPTIONS`. HTTP: cabecera `Authorization: Bearer <jwt>`; WebSockets: `?token=<jwt>` (el navegador no permite cabeceras en WS). Sin token válido: `401` (HTTP) o cierre `1008` antes del handshake (WS).
+- **Rate limit del login**: 5 fallos por IP en 5 minutos → `429` con `Retry-After`. Usuarios inexistentes tardan lo mismo que contraseñas incorrectas (no se puede enumerar usuarios).
+- **CORS** restringido a `ANUBIS_CORS_ORIGINS`, sin credenciales (el token va en cabecera). Los errores 500 ya no devuelven `str(exc)` al cliente.
+- **Frontend**: `src/api.js` centraliza `API_BASE`/`WS_BASE` (`VITE_API_URL`) y registra interceptores de axios que añaden el token a cada petición y redirigen a `/login` ante un `401`. El logout revoca el token en el servidor.
+
+### Gestión de usuarios (CLI)
+
+```bash
+cd backend && source venv/bin/activate
+python manage_users.py list
+python manage_users.py create <usuario>     # pide la contraseña (mín. 12)
+python manage_users.py passwd <usuario>     # cambia contraseña y revoca sesiones
+python manage_users.py disable <usuario>    # bloquea y revoca sesiones
+python manage_users.py enable <usuario>
+python manage_users.py revoke <usuario>     # cierra todas sus sesiones
+```
+
+### Prueba rápida con curl
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:8000/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<ANUBIS_ADMIN_PASSWORD>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+curl -i http://127.0.0.1:8000/targets/                                   # 401
+curl -i -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/targets/  # 200
+```
 
 ---
 
@@ -1216,7 +1264,7 @@ python3 <script>.py <target_url> <params_json>
 // exit_code != 0 → error de ejecución (mensaje en stderr)
 ```
 
-Evidencias se hubieran guardado en: `/home/anubis/AnubisProject/reports/attack/<vector_type>/`
+Evidencias se hubieran guardado en: `reports/attack/<vector_type>/`
 
 #### Catálogo original (ninguno se escribió, no hay plan de escribirlos)
 
@@ -1399,13 +1447,41 @@ Canal Redis: `anubis:vector:run:{run_id}` (db=2) — publicado desde `run_vector
 
 ---
 
+## Seguridad — Fase 0
+
+Cambios aplicados al retomar el proyecto como desarrollo personal (rama `fase-0-config-secretos`):
+
+- **Secretos fuera del código.** Se eliminaron del código la contraseña de PostgreSQL (estaba repetida en los 20 scripts de escaneo), la API key de ZAP (`owasp.py`) y las credenciales/token del login (`main.py`). Esos valores pertenecían al servidor de producción anterior, **ya no se usan** y no deben reutilizarse; siguen visibles en el historial de git anterior a este cambio.
+- **Configuración central** en `backend/config.py` + `backend/.env` (ver [Configuración](#configuración-y-variables-de-entorno)). Credenciales nuevas generadas aleatoriamente; la BD por defecto pasa a ser `anubis_db` con el rol `anubis`.
+- **Sin rutas absolutas.** Se eliminaron todas las rutas `/home/anubis/AnubisProject/...` (backend, scripts y `cleanup_*.sh`); se derivan de la ubicación del repo o de `ANUBIS_HOME`.
+- **`POST /upload-script` deshabilitado** por defecto (`ANUBIS_ENABLE_SCRIPT_UPLOAD=false` → 403). Subir un `.py` equivale a ejecutar código en el servidor porque los workers lo corren con `/run-*` (desde la Fase 1 además exige sesión iniciada). Si se habilita, el nombre de archivo se reduce a su nombre base y se valida (`[A-Za-z0-9_][A-Za-z0-9_.-]*\.py`) para impedir path traversal.
+- **Login fail-closed**: si faltan las variables de login, `/login` responde 503 en lugar de usar credenciales por defecto; la comparación es en tiempo constante (`hmac.compare_digest`).
+- **Backend en `127.0.0.1`** en el arranque manual documentado (los templates systemd se ajustaron en la Fase 1).
+- Eliminado código muerto: `run_scan_task` en `celery_app.py`.
+
+Pendiente (fases siguientes): aislamiento del Vector Agent (Fase 2), bugs funcionales (Fase 3), tests y CI (Fase 4).
+
+## Seguridad — Fase 1
+
+Autenticación y reducción de superficie expuesta (detalle en [Autenticación](#autenticación)):
+
+- Usuarios en BD (scrypt) + JWT con expiración y revocación (`token_version`); CLI `backend/manage_users.py`.
+- `AuthMiddleware` exige token en todas las rutas HTTP, montajes estáticos `/reports/*` y WebSockets (antes los 43 endpoints y 3 WebSockets eran públicos).
+- Endpoints `/auth/me`, `/auth/change-password`, `/auth/logout`; rate limit del login.
+- CORS restringido (antes `*` con credenciales); errores 500 sin detalles internos.
+- `POST /authorized-targets` valida `domain_pattern`: solo host literal, `*.dominio.tld` o IP/CIDR (IPv4 ≥ /16, IPv6 ≥ /48). Antes aceptaba `*`, que autorizaba atacar cualquier host. También exige `valid_until > valid_from`.
+- `created_by` se rellena con el usuario autenticado en `attack_runs` y `vector_runs` (columna nueva en `vector_runs`).
+- systemd: backend en `127.0.0.1` **sin `--reload`**; Vite dev server en `127.0.0.1` (antes `0.0.0.0`). Eliminado `NODE_OPTIONS=--openssl-legacy-provider`.
+- Frontend: URL del backend configurable (`VITE_API_URL`) en un único módulo `src/api.js` (antes repetida en 15 archivos).
+- Nueva dependencia: `PyJWT`.
+
+---
+
 ## Limitaciones Conocidas
 
 | Área | Limitación |
 |------|-----------|
-| Auth | Token hardcodeado estático, sin expiración |
-| Frontend | URL del backend hardcodeada (`http://127.0.0.1:8000`) en todas las páginas |
-| Scripts | Credenciales DB hardcodeadas en cada script de escaneo |
+| Auth | Un solo rol (todos los usuarios tienen los mismos permisos); rate limit del login en memoria (se reinicia con el backend) |
 | PDF | Requiere LibreOffice instalado en el servidor |
 | Tests | Sin tests (unitarios ni de integración) |
 | Docker | Sin contenedores, setup manual |

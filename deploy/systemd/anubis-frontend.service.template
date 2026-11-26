@@ -4,8 +4,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=__APP_DIR__/frontend
-Environment=NODE_OPTIONS=--openssl-legacy-provider
-ExecStart=__NPM_BIN__ run dev -- --host
+ExecStart=__NPM_BIN__ run dev -- --host 127.0.0.1
 Restart=on-failure
 RestartSec=5
 

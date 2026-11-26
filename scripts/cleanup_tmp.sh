@@ -19,14 +19,15 @@
 #   6. Reiniciar anubis-celery-heavy vía systemd
 #
 # Uso:
-#   Cron (cada 5 min): */5 * * * * /home/anubis/AnubisProject/scripts/cleanup_tmp.sh
-#   Manual:            bash /home/anubis/AnubisProject/scripts/cleanup_tmp.sh
+#   Cron (cada 5 min): */5 * * * * /ruta/al/proyecto/scripts/cleanup_tmp.sh
+#   Manual:            bash scripts/cleanup_tmp.sh
 
 # ── Configuración ──────────────────────────────────────────────────────────────
 THRESHOLD=90                          # % de uso de /tmp que dispara la limpieza
 DRAIN_WAIT=15                         # segundos a esperar tras revocar tareas activas
-LOG_FILE="/home/anubis/AnubisProject/logs/cleanup_tmp.log"
-CELERY_APP_DIR="/home/anubis/AnubisProject/backend"
+PROJECT_DIR="${ANUBIS_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+LOG_FILE="${PROJECT_DIR}/logs/cleanup_tmp.log"
+CELERY_APP_DIR="${PROJECT_DIR}/backend"
 VENV_PYTHON="${CELERY_APP_DIR}/venv/bin/python3"
 VENV_CELERY="${CELERY_APP_DIR}/venv/bin/celery"
 CELERY_SERVICE="anubis-celery-heavy"  # servicio systemd que hospeda el daemon de ZAP

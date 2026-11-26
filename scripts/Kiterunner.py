@@ -10,8 +10,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db_findings import save_findings
 
 # --- CONFIGURACION ---
-REPORTS_DIR  = "/home/anubis/AnubisProject/reports/kiterunner"
-DATABASE_URL = "postgresql://admin:Malware2030$@localhost:5432/ciber_db"
+# Rutas y secretos desde backend/config.py (.env) — ver backend/.env.example
+import os as _os, sys as _sys
+_sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'backend'))
+import config  # noqa: E402
+
+REPORTS_DIR  = config.report_dir("kiterunner")
+DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 KR_WORDLIST  = "/usr/share/seclists/Discovery/Web-Content/api/api-endpoints.txt"
 KR_TIMEOUT   = '5s'
