@@ -136,6 +136,49 @@ def validate_scope(
     )
 
 
+def resolve_authorization(db, target_url: str):
+    """
+    Devuelve la autorización vigente que cubre target_url, o None si no hay.
+
+    A diferencia de validate_scope (que solo dice sí/no para un nivel dado),
+    esto DEVUELVE el registro, para que el servidor imponga su
+    allowed_intrusiveness y allowed_modules en lugar de confiar en lo que el
+    cliente mande en el JSON del vector. Si hay varias autorizaciones vigentes
+    que cubren el target, elige la más restrictiva (menor intrusividad).
+
+    Retorna el objeto AuthorizedTarget o None.
+    """
+    from attack_models import AuthorizedTarget
+
+    now = datetime.now(timezone.utc)
+    candidates = []
+    for auth in db.query(AuthorizedTarget).all():
+        valid_from  = auth.valid_from.replace(tzinfo=timezone.utc)  if auth.valid_from.tzinfo  is None else auth.valid_from
+        valid_until = auth.valid_until.replace(tzinfo=timezone.utc) if auth.valid_until.tzinfo is None else auth.valid_until
+        if valid_from > now or valid_until < now:
+            continue
+        if not _target_matches_pattern(target_url, auth.domain_pattern):
+            continue
+        candidates.append(auth)
+
+    if not candidates:
+        return None
+    # La más restrictiva: menor rango de intrusividad.
+    return min(candidates, key=lambda a: INTRUSIVENESS_RANK.get(a.allowed_intrusiveness, 99))
+
+
+def parse_allowed_modules(auth) -> Optional[list]:
+    """allowed_modules del registro como lista, o None si cubre todos."""
+    import json
+    if not auth or not auth.allowed_modules:
+        return None
+    try:
+        mods = json.loads(auth.allowed_modules)
+        return mods if isinstance(mods, list) else None
+    except (ValueError, TypeError):
+        return None
+
+
 # ─────────────────────────────────────────────
 # Despacho de vectores
 # ─────────────────────────────────────────────

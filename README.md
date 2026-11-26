@@ -20,7 +20,7 @@ Plataforma de orquestación de escaneos de seguridad web con análisis IA. Gesti
 12. [Modo Ataque — UI](#modo-ataque--ui)
 13. [Anubis Attack — Arquitectura del Módulo de Explotación](#anubis-attack--arquitectura-del-módulo-de-explotación)
     - [Agente de Vectores IA](#7-agente-de-vectores-ia-vector_agentpy)
-14. [Seguridad — Fase 0](#seguridad--fase-0) · [Fase 1](#seguridad--fase-1)
+14. [Seguridad — Fase 0](#seguridad--fase-0) · [Fase 1](#seguridad--fase-1) · [Fase 2](#seguridad--fase-2-en-curso-aislamiento-del-vector-agent)
 15. [Limitaciones Conocidas](#limitaciones-conocidas)
 
 ---
@@ -1474,6 +1474,74 @@ Autenticación y reducción de superficie expuesta (detalle en [Autenticación](
 - systemd: backend en `127.0.0.1` **sin `--reload`**; Vite dev server en `127.0.0.1` (antes `0.0.0.0`). Eliminado `NODE_OPTIONS=--openssl-legacy-provider`.
 - Frontend: URL del backend configurable (`VITE_API_URL`) en un único módulo `src/api.js` (antes repetida en 15 archivos).
 - Nueva dependencia: `PyJWT`.
+
+---
+
+## Seguridad — Fase 2 (en curso): aislamiento del Vector Agent
+
+El Vector Agent ejecuta comandos propuestos por una IA cuyas instrucciones
+pueden venir manipuladas por el servidor atacado (prompt injection). La Fase 2
+hace que una evasión no alcance el host del operador, sus secretos ni los
+servicios internos, y que todo quede auditado y sea abortable.
+
+### Modelo de aislamiento (tres capas)
+
+1. **Usuario de sistema `anubis-agent`** — los comandos corren como él, no como
+   el operador. No puede leer el home, `backend/.env` ni las llaves SSH.
+2. **bubblewrap** (`backend/sandbox_exec.py`) — cada comando ve solo `/usr` y
+   `/etc` en solo lectura, un `/tmp` vacío y un `/work` efímero por run. El home
+   y el repo no existen dentro. Al abortar o expirar, muere todo el árbol de
+   procesos (`--die-with-parent`).
+3. **Red filtrada** (nftables por UID) — el agente no puede conectarse a
+   loopback, a Redis/PostgreSQL/ZAP/backend, a metadatos cloud ni (opcional) a
+   redes privadas. Solo alcanza internet público y el target.
+
+### Preparación (una vez, con sudo)
+
+```bash
+sudo ./deploy/setup_agent_sandbox.sh            # crea usuario, sudoers y nftables
+sudo ./deploy/setup_agent_sandbox.sh --check    # diagnóstico
+sudo ./deploy/setup_agent_sandbox.sh --uninstall # revertir
+```
+
+Si el sandbox no está montado, el agente **se niega a ejecutar**
+(`ANUBIS_SANDBOX_MODE=required`). `disabled` lo desactiva solo para desarrollo
+local, nunca contra targets reales.
+
+### Otras garantías
+
+- **Scope desde el servidor**: la intrusividad y los módulos permitidos los fija
+  la autorización vigente (`resolve_authorization`), no el JSON que manda el
+  cliente. Si hay varias autorizaciones, gana la más restrictiva.
+- **Auditoría**: tabla append-only `agent_command_audit` con cada comando
+  (permitido o rechazado), su autorización, usuario, resultado y un fragmento de
+  salida.
+- **Abort y tiempo**: `POST /attack/vector-run/{id}/abort` (el agente lo revisa
+  entre iteraciones) y `time_limit` de Celery en el run.
+
+### Validador por lista blanca (argv)
+
+`backend/command_policy.py` valida cada comando como lista de argumentos (sin
+shell) contra una allowlist de flags por herramienta; lo no listado se rechaza.
+El motor `check_argv()` funciona y tiene tests (`test_command_policy.py`, 34/34).
+
+- **Rellenas y probadas** (utilidades, HTTP y TLS): `echo`, `cat`, `head`,
+  `grep`, `curl`, `wget`, `openssl`, `testssl.sh`, `sslyze`. Las rutas de salida
+  se limitan a `/work` y las URLs/hosts al target en scope.
+- **Bloqueadas por defecto** (solo pasa la URL/host en scope, sin flags):
+  `sqlmap`, `commix`, `hydra`, `wpscan`, `gobuster`, `dirb`, `wfuzz`, `ffuf`,
+  `nuclei`. Se abren a mano, flag por flag, según el engagement.
+
+### Pendiente de completar a mano
+
+Revisar las políticas, abrir los flags de las dual-use que decidas usar (con sus
+tests), y luego conectar `check_argv` + `sandbox_exec` en `vector_agent.py` (ver
+la nota "INTEGRACIÓN FASE 2") y poner `POLICY_READY=True`. Mientras siga en
+`False`, el agente usa el validador anterior.
+
+> ⚠️ Hasta cerrar la Fase 2, no uses el modo Attack contra targets reales o
+> desconocidos: el validador actual tiene huecos conocidos y el aislamiento aún
+> no está conectado al flujo de ejecución.
 
 ---
 
