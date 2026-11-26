@@ -9,6 +9,7 @@ Supported providers (swap by changing AI_PROVIDER in .env):
 """
 import sys, os, json, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config  # noqa: E402,F401 — carga backend/.env antes de leer las variables
 
 AI_PROVIDER  = os.getenv("AI_PROVIDER", "gemini")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")

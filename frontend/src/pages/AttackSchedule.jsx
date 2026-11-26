@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 
-const BASE = 'http://127.0.0.1:8000';
+import { API_BASE as BASE } from '../api';
 
 const R = {
   primary: '#FF3131',

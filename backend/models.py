@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Text, Float
+from sqlalchemy import Column, Integer, String, DateTime, Text, Float, Boolean
 from sqlalchemy.sql import func
 from database import Base
 from datetime import datetime
@@ -71,6 +71,7 @@ class VectorRun(Base):
     started_at     = Column(DateTime(timezone=True), nullable=True)
     completed_at   = Column(DateTime(timezone=True), nullable=True)
     created_at     = Column(DateTime(timezone=True), server_default=func.now())
+    created_by     = Column(String(64), nullable=True)   # usuario que lanzó el run (Fase 1)
 
 
 class AiAttackPlan(Base):
@@ -96,3 +97,17 @@ class Report(Base):
     ai_content         = Column(Text)                         # JSON: slots for AI-generated sections (filled by agent)
     created_at         = Column(DateTime(timezone=True), server_default=func.now())
     generated_at       = Column(DateTime(timezone=True), nullable=True)
+
+class User(Base):
+    """Usuarios de la plataforma (Fase 1). La contraseña se guarda como hash
+    scrypt (ver auth.py). token_version se incrementa al cambiar la contraseña,
+    hacer logout o revocar: invalida todos los JWT emitidos antes."""
+    __tablename__ = "users"
+
+    id            = Column(Integer, primary_key=True, index=True)
+    username      = Column(String(64), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    is_active     = Column(Boolean, nullable=False, default=True)
+    token_version = Column(Integer, nullable=False, default=0)
+    created_at    = Column(DateTime(timezone=True), server_default=func.now())
+    last_login    = Column(DateTime(timezone=True), nullable=True)

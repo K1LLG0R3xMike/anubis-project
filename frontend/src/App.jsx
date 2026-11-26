@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import axios from 'axios';
+import { API_BASE, getToken, clearToken } from './api';
 import { ModeProvider } from './context/ModeContext';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
@@ -21,15 +22,15 @@ const ProtectedLayout = () => {
   const [authState, setAuthState] = useState('checking');
 
   useEffect(() => {
-    const token = localStorage.getItem('userToken');
+    const token = getToken();
     if (!token) { setAuthState('denied'); return; }
     axios
-      .get('http://127.0.0.1:8000/verify-token', {
+      .get(`${API_BASE}/verify-token`, {
         headers: { Authorization: `Bearer ${token}` },
       })
       .then(() => setAuthState('ok'))
       .catch(() => {
-        localStorage.removeItem('userToken');
+        clearToken();
         setAuthState('denied');
       });
   }, []);

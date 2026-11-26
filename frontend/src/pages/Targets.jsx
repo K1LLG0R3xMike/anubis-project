@@ -3,7 +3,7 @@ import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import CeleryMonitorPanel from '../components/CeleryMonitorPanel';
 
-const BASE = 'http://127.0.0.1:8000';
+import { API_BASE as BASE } from '../api';
 
 const getSeverityColor = (sev = '') => {
   const s = sev.toLowerCase();

@@ -2,7 +2,12 @@
 import psycopg2
 import json
 
-DATABASE_URL = "postgresql://admin:Malware2030$@localhost:5432/ciber_db"
+# Rutas y secretos desde backend/config.py (.env) — ver backend/.env.example
+import os as _os, sys as _sys
+_sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'backend'))
+import config  # noqa: E402
+
+DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 def save_findings(url, module, findings):
     """

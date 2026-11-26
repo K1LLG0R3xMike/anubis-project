@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { API_BASE } from '../api';
 import { useLocation } from 'react-router-dom';
 
 // ─── severity color helper ───────────────────────────────────────
@@ -113,11 +114,11 @@ export default function Findings() {
 
   // ─── fetch target list ────────────────────────────────────────
   useEffect(() => {
-    axios.get(`http://127.0.0.1:8000/targets/?nocache=${Date.now()}`)
+    axios.get(`${API_BASE}/targets/?nocache=${Date.now()}`)
       .then(r => setTargets(r.data))
       .catch(() => {})
       .finally(() => setLoadingTargets(false));
-    axios.get(`http://127.0.0.1:8000/system/scan-modules`)
+    axios.get(`${API_BASE}/system/scan-modules`)
       .then(r => setScanModules(r.data))
       .catch(() => {});
   }, []);
@@ -141,7 +142,7 @@ export default function Findings() {
       setLoadingDetails(true);
       const fileName = selectedTarget.name.toLowerCase().trim().replace(/\s+/g, '_');
       const ts = Date.now();
-      const BASE = 'http://127.0.0.1:8000/reports';
+      const BASE = `${API_BASE}/reports`;
       const tryGet = async (u, setter) => {
         try { setter((await axios.get(u)).data); } catch { setter(null); }
       };
@@ -154,7 +155,7 @@ export default function Findings() {
         tryGet(`${BASE}/nikto/${fileName}.json?t=${ts}`,   setNiktoDetails),
       ]);
       try {
-        const { data } = await axios.get(`http://127.0.0.1:8000/findings/target/${selectedTarget.id}?t=${ts}`);
+        const { data } = await axios.get(`${API_BASE}/findings/target/${selectedTarget.id}?t=${ts}`);
         setGenericFindings(data);
       } catch { setGenericFindings({}); }
       setLoadingDetails(false);
@@ -171,14 +172,14 @@ export default function Findings() {
 
     const tick = async () => {
       try {
-        const { data } = await axios.get(`http://127.0.0.1:8000/targets/?nocache=${Date.now()}`);
+        const { data } = await axios.get(`${API_BASE}/targets/?nocache=${Date.now()}`);
         const updated = data.find(t => t.id === selectedTarget.id);
         if (updated) setTargetStatus(updated.status);
       } catch {}
 
       const fileName = selectedTarget.name.toLowerCase().trim().replace(/\s+/g, '_');
       const ts = Date.now();
-      const BASE = 'http://127.0.0.1:8000/reports';
+      const BASE = `${API_BASE}/reports`;
       const tryGet = async (u) => { try { return (await axios.get(u)).data; } catch { return null; } };
 
       const [waf, zap, hdr, cert, web, nkt] = await Promise.all([
@@ -197,7 +198,7 @@ export default function Findings() {
       if (nkt)  setNiktoDetails(nkt);
 
       try {
-        const { data } = await axios.get(`http://127.0.0.1:8000/findings/target/${selectedTarget.id}?t=${ts}`);
+        const { data } = await axios.get(`${API_BASE}/findings/target/${selectedTarget.id}?t=${ts}`);
         setGenericFindings(data);
       } catch {}
     };

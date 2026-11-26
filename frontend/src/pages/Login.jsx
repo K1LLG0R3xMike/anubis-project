@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
+import { API_BASE, setToken } from '../api';
 
 const Login = () => {
   const [username, setUsername] = useState('');
@@ -11,18 +12,20 @@ const Login = () => {
     e.preventDefault();
     setLoading(true);
     try {
-      const response = await axios.post('http://127.0.0.1:8000/login', {
+      const response = await axios.post(`${API_BASE}/login`, {
         username,
         password
       });
 
       if (response.data.token) {
-        localStorage.setItem('userToken', response.data.token);
+        setToken(response.data.token);
         window.location.href = '/dashboard';
       }
     } catch (error) {
       console.error('Error de login:', error);
-      alert('Acceso denegado: Credenciales incorrectas.');
+      alert(error?.response?.status === 429
+        ? (error.response.data?.detail || 'Demasiados intentos. Espera unos minutos.')
+        : 'Acceso denegado: Credenciales incorrectas.');
     } finally {
       setLoading(false);
     }
