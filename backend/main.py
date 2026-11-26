@@ -80,6 +80,9 @@ with engine.connect() as conn:
     conn.execute(text("ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence FLOAT;"))
     # Fase 1: usuario que lanzó cada vector run
     conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);"))
+    # Fase 2: abort cooperativo y autorización bajo la que corre cada vector run
+    conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS abort_requested BOOLEAN DEFAULT FALSE;"))
+    conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS authorized_target_id INTEGER;"))
     conn.commit()
 
 # Fase 1: primer usuario desde .env si la tabla users está vacía
@@ -1703,6 +1706,21 @@ def get_vector_run(run_id: int, db: Session = Depends(database.get_db)):
         'started_at':        run.started_at.isoformat() if run.started_at else None,
         'completed_at':      run.completed_at.isoformat() if run.completed_at else None,
     }
+
+
+@app.post("/attack/vector-run/{run_id}/abort")
+def abort_vector_run(run_id: int, request: Request, db: Session = Depends(database.get_db)):
+    """Señala abort cooperativo: el agente lo revisa entre iteraciones y detiene
+    el run. El comando en curso lo corta su timeout o, al abortar, bwrap mata su
+    árbol de procesos (--die-with-parent)."""
+    run = db.query(models.VectorRun).filter(models.VectorRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run no encontrado")
+    if run.status not in ('pending', 'running'):
+        return {"ok": False, "detail": f"El run ya está '{run.status}', no se puede abortar"}
+    run.abort_requested = True
+    db.commit()
+    return {"ok": True, "detail": "Abort solicitado; el agente se detendrá en la próxima iteración"}
 
 
 @app.get("/attack/vector-runs")

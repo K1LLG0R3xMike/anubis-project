@@ -72,6 +72,8 @@ class VectorRun(Base):
     completed_at   = Column(DateTime(timezone=True), nullable=True)
     created_at     = Column(DateTime(timezone=True), server_default=func.now())
     created_by     = Column(String(64), nullable=True)   # usuario que lanzó el run (Fase 1)
+    abort_requested = Column(Boolean, default=False)     # señal de abort cooperativo (Fase 2)
+    authorized_target_id = Column(Integer, nullable=True)  # autorización bajo la que corrió (Fase 2)
 
 
 class AiAttackPlan(Base):

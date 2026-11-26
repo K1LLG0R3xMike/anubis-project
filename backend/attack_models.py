@@ -43,6 +43,37 @@ class AttackRun(Base):
     created_at            = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class AgentCommandAudit(Base):
+    """
+    Bitácora append-only de cada comando que el Vector Agent intenta ejecutar
+    (Fase 2). Se escribe SIEMPRE: tanto los comandos permitidos y ejecutados
+    como los rechazados por el validador. Nunca se actualiza ni se borra desde
+    el código — es el registro forense de qué hizo el agente, bajo qué
+    autorización y con qué resultado.
+
+    No guarda la salida completa (puede contener datos del target); solo un
+    fragmento truncado para contexto. La evidencia detallada va por el canal
+    de logs del run.
+    """
+    __tablename__ = "agent_command_audit"
+
+    id                   = Column(Integer, primary_key=True, index=True)
+    vector_run_id        = Column(Integer, nullable=False, index=True)   # FK → vector_runs
+    iteration            = Column(Integer, nullable=True)                # iteración del loop del agente
+    target_url           = Column(String(512), nullable=False)
+    authorized_target_id = Column(Integer, nullable=True)                # autorización que cubrió el run
+    created_by           = Column(String(64), nullable=True)             # usuario que lanzó el run
+    command              = Column(Text, nullable=False)                  # comando propuesto por la IA
+    decision             = Column(String(16), nullable=False)            # allowed | blocked | error
+    reason               = Column(Text, nullable=True)                   # motivo del rechazo, si aplica
+    exit_code            = Column(Integer, nullable=True)
+    timed_out            = Column(Boolean, nullable=True)
+    duration_s           = Column(Float, nullable=True)
+    output_excerpt       = Column(Text, nullable=True)                   # fragmento truncado de la salida
+    sandboxed            = Column(Boolean, nullable=True)                # ¿corrió dentro del sandbox?
+    created_at           = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class AttackResult(Base):
     """
     Resultado de ejecutar un nodo (vector) dentro de un attack_run.

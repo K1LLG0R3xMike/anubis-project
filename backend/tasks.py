@@ -3,6 +3,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from celery_app import celery_app
+from celery.exceptions import SoftTimeLimitExceeded
 import subprocess
 import hashlib
 import re
@@ -219,7 +220,11 @@ def analyze_report_with_ai(report_id: int):
         db.close()
 
 
-@celery_app.task(name="tasks.run_vector_agent_task", bind=True, max_retries=0, queue='heavy')
+# time_limit: tope duro para que un vector run no quede colgado para siempre si
+# una herramienta se bloquea (el soft_time_limit llega 60 s antes como aviso).
+# Un run full son 8 iteraciones × 180 s + overhead; 2400 s deja margen.
+@celery_app.task(name="tasks.run_vector_agent_task", bind=True, max_retries=0,
+                 queue='heavy', time_limit=2400, soft_time_limit=2340)
 def run_vector_agent_task(self, run_id: int):
     import json
     from datetime import datetime, timezone
@@ -248,18 +253,53 @@ def run_vector_agent_task(self, run_id: int):
 
         vector = json.loads(run.vector_json) if run.vector_json else {}
 
-        intrusiveness = vector.get('intrusividad') or 'exploitive'
-        if intrusiveness not in ('passive', 'active', 'exploitive'):
-            intrusiveness = 'exploitive'  # valor desconocido → asumir el más restrictivo (fail closed)
-
-        from attack_orchestrator import validate_scope
-        scope_error = validate_scope(db, target.url, intrusiveness, None)
-        if scope_error:
-            publish(f"[SCOPE_ERROR] {scope_error}")
+        # ── Preflight del sandbox (Fase 2) ────────────────────────────────
+        # El agente NO ejecuta si el entorno aislado no está listo (salvo modo
+        # "disabled" explícito en .env). Nunca cae en silencio a correr sin
+        # aislamiento.
+        from sandbox_preflight import check as sandbox_check, SETUP_HINT
+        sb = sandbox_check()
+        if not sb['ok']:
+            msg = "Sandbox no disponible: " + "; ".join(sb['problems'])
+            publish(f"[SANDBOX_ERROR] {msg}")
+            publish(SETUP_HINT)
             run.status = 'failed'
-            run.resumen = f"Bloqueado por control de scope: {scope_error}"
+            run.resumen = msg
             db.commit()
             return
+        if sb['mode'] == 'disabled':
+            publish("[SANDBOX] ⚠ Modo sin aislamiento (ANUBIS_SANDBOX_MODE=disabled). No usar contra targets reales.")
+
+        # ── Scope impuesto por el SERVIDOR, no por el cliente (Fase 2) ─────
+        # Antes la intrusividad venía del JSON del vector (controlable desde el
+        # navegador). Ahora se toma de la autorización vigente del servidor, que
+        # también fija qué módulos se permiten.
+        from attack_orchestrator import resolve_authorization, parse_allowed_modules
+        auth = resolve_authorization(db, target.url)
+        if auth is None:
+            msg = (f"No existe autorización vigente para '{target.url}'. "
+                   "Registra un authorized_target antes de ejecutar.")
+            publish(f"[SCOPE_ERROR] {msg}")
+            run.status = 'failed'
+            run.resumen = f"Bloqueado por control de scope: {msg}"
+            db.commit()
+            return
+
+        intrusiveness = auth.allowed_intrusiveness or 'passive'
+        allowed_modules = parse_allowed_modules(auth)
+        vector_name = vector.get('nombre', '')
+        if allowed_modules is not None and vector_name and vector_name not in allowed_modules:
+            msg = (f"El módulo '{vector_name}' no está en los módulos autorizados "
+                   f"para este target ({', '.join(allowed_modules)}).")
+            publish(f"[SCOPE_ERROR] {msg}")
+            run.status = 'failed'
+            run.resumen = f"Bloqueado por control de scope: {msg}"
+            db.commit()
+            return
+
+        run.authorized_target_id = auth.id
+        publish(f"[SCOPE] Autorización #{auth.id} — intrusividad '{intrusiveness}', "
+                f"módulos: {', '.join(allowed_modules) if allowed_modules else 'todos'}")
 
         run.status = 'running'
         run.started_at = datetime.now(timezone.utc)
@@ -340,6 +380,34 @@ def run_vector_agent_task(self, run_id: int):
 
         scan_context = '\n\n'.join(ctx_parts)
 
+        # abort_check: lee abort_requested en una sesión fresca cada vez, para
+        # ver la señal que escribe el endpoint /abort desde otra conexión.
+        def _abort_requested():
+            s = SessionLocal()
+            try:
+                r = s.query(VectorRun).filter(VectorRun.id == run_id).first()
+                return bool(r and r.abort_requested)
+            finally:
+                s.close()
+
+        # audit_fn: bitácora append-only de cada comando (permitido o rechazado).
+        _sandbox_on = sb['mode'] != 'disabled'
+
+        def _audit(iteration, command, decision, reason, exit_code, output_excerpt):
+            from attack_models import AgentCommandAudit
+            s = SessionLocal()
+            try:
+                s.add(AgentCommandAudit(
+                    vector_run_id=run_id, iteration=iteration, target_url=target.url,
+                    authorized_target_id=auth.id, created_by=run.created_by,
+                    command=command, decision=decision, reason=reason,
+                    exit_code=exit_code, output_excerpt=output_excerpt,
+                    sandboxed=_sandbox_on,
+                ))
+                s.commit()
+            finally:
+                s.close()
+
         from vector_agent import run_vector_agent
         result = run_vector_agent(
             run_id=run_id,
@@ -351,9 +419,11 @@ def run_vector_agent_task(self, run_id: int):
             user_instructions=run.instructions or '',
             publish_fn=publish,
             scan_context=scan_context,
+            abort_check=_abort_requested,
+            audit_fn=_audit,
         )
 
-        run.status = 'completed'
+        run.status = 'aborted' if result.get('aborted') else 'completed'
         run.estado = result.get('estado', 'inconcluso')
         run.resumen = result.get('resumen', '')
         run.evidencia_tecnica = result.get('evidencia_tecnica', '')
@@ -364,6 +434,17 @@ def run_vector_agent_task(self, run_id: int):
         run.completed_at = datetime.now(timezone.utc)
         db.commit()
 
+    except SoftTimeLimitExceeded:
+        # Se alcanzó el time_limit de Celery: cerrar el run como abortado.
+        publish("[ABORT] Límite de tiempo del run alcanzado — deteniendo")
+        try:
+            run = db.query(VectorRun).filter(VectorRun.id == run_id).first()
+            if run:
+                run.status = 'aborted'
+                run.resumen = run.resumen or 'Run detenido por límite de tiempo.'
+                db.commit()
+        except Exception:
+            pass
     except Exception as e:
         import traceback
         publish(f"[ERROR] Fallo inesperado del agente: {e}")
