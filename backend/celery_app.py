@@ -11,7 +11,8 @@ celery_app = Celery(
 )
 
 # ── Colas de ejecución ────────────────────────────────────────────────────────
-# heavy:  ZAP y Nikto (lanzan Firefox/GeckoDriver, consumen /tmp y CPU).
+# heavy:  ZAP (puede lanzar un navegador headless para el ajax spider / DOM XSS,
+#         consume CPU y RAM) y Nikto (escáner Perl, sin navegador pero largo).
 #         El Vector Agent IA (run_vector_agent_task) también va a 'heavy'.
 # light:  WAF, WhatWeb, Headers, Certs (rápidos, sin dependencias pesadas)
 # beat:   tareas periódicas del scheduler (nunca deben bloquearse)
