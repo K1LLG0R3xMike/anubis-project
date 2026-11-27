@@ -125,6 +125,14 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 # cada llamada; cualquier valor aleatorio sirve mientras sea el mismo.
 ZAP_API_KEY = os.getenv("ZAP_API_KEY", "")
 ZAP_SESSION_DIR = _path("ZAP_SESSION_DIR", "~/.ZAP/session")
+# Launcher de ZAP. En Arch/CachyOS el wrapper /usr/bin/zaproxy NO reenvía los
+# argumentos (hace `cd /usr/share/zaproxy; ./zap.sh` sin "$@"), así que el
+# daemon nunca arrancaría con -daemon/-port/-config. Hay que apuntar al zap.sh
+# real. Por defecto "zaproxy" (sirve donde el binario sí acepta args).
+ZAP_PATH = os.getenv("ZAP_PATH", "zaproxy")
+# Tope de heap de la JVM de ZAP. Por defecto ZAP toma ~25% de la RAM; capándolo
+# evitamos que se dispare en equipos con poca memoria. Configurable (p.ej. 2g).
+ZAP_MAX_HEAP = os.getenv("ZAP_MAX_HEAP", "1024m")
 
 # ─── Autenticación (Fase 1) ───────────────────────────────────────────────────
 # Usuarios en la tabla `users` (hash scrypt) + JWT firmado con JWT_SECRET.

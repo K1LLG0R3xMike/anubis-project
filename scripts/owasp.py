@@ -13,13 +13,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db_findings import save_findings
 
 # --- CONFIGURACIÓN INTEGRADA ---
-ZAP_PATH = "zaproxy"
 ZAP_API_URL = "http://127.0.0.1:9090"
 # Rutas y secretos desde backend/config.py (.env) — ver backend/.env.example
 import os as _os, sys as _sys
 _sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'backend'))
 import config  # noqa: E402
 
+# Launcher de ZAP (configurable por .env). En Arch/CachyOS debe apuntar al
+# zap.sh real, porque /usr/bin/zaproxy no reenvía los argumentos.
+ZAP_PATH = config.ZAP_PATH
 API_KEY = config.require("ZAP_API_KEY", config.ZAP_API_KEY)
 ZAP_SCAN_POLICY = "Default Policy"
 # Sesión nueva en cada arranque del daemon (ver start_zap): reusar la sesión
@@ -140,10 +142,17 @@ def start_zap():
         print("[!] ZAP no detectado. Levantando instancia...")
         session_path = os.path.join(ZAP_SESSION_DIR, f"anubis_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
         subprocess.Popen([
-            ZAP_PATH, "-daemon", "-port", "9090",
+            ZAP_PATH,
+            f"-Xmx{config.ZAP_MAX_HEAP}",   # tope de heap de la JVM (configurable en .env)
+            "-daemon", "-port", "9090",
+            "-silent",                       # sin llamadas a internet al arrancar (updates/telemetría)
             "-config", f"api.key={API_KEY}",
             "-config", "api.addrs.addr.name=127.0.0.1",
             "-config", "api.addrs.addr.dotNetMask=24",
+            # Si ZAP lanza un navegador (ajax spider / regla DOM XSS) que sea headless:
+            "-config", "ajaxSpider.browserId=firefox-headless",
+            "-config", "rules.domxss.browserid=firefox-headless",
+            "-config", "database.recoverylog=false",  # menos escritura de sesión en disco
             "-newsession", session_path
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(20):
