@@ -138,7 +138,10 @@ def run_full_scan(module_type: str):
 
     script_path = os.path.join(scripts_dir, script_name)
     try:
-        process = _run_grouped(['python3', script_path], timeout=4500)
+        # sys.executable (no 'python3' pelado): los scripts se lanzan con el MISMO
+        # intérprete del worker, que es el del venv y tiene las dependencias
+        # (psycopg2, requests...). Con 'python3' del sistema fallaban al importar.
+        process = _run_grouped([sys.executable, script_path], timeout=4500)
         return f"Resultado {module_type}: exit_code={process.returncode}"
     except subprocess.TimeoutExpired:
         return f"Timeout ejecutando {module_type}"
@@ -158,7 +161,7 @@ def run_individual_scan(module_type: str, target_url: str, target_id: int = None
     channel  = f"anubis:scan:{module_type}:{target_id or url_hash}"
 
     script_path = os.path.join(scripts_dir, script_name)
-    cmd = ['python3', script_path, target_url]
+    cmd = [sys.executable, script_path, target_url]
     # exclude_media solo lo entiende owasp.py (ver MEDIA_EXCLUDE_REGEX) — el
     # resto de módulos ignora argv extra si no lo usan, pero por ahora solo
     # zap acepta este flag.
@@ -188,7 +191,7 @@ def run_sequential_scan(module_type: str, target_urls: list):
     results = []
     for url in target_urls:
         try:
-            process = _run_grouped(['python3', script_path, url], timeout=4500)
+            process = _run_grouped([sys.executable, script_path, url], timeout=4500)
             results.append(f"OK [{url}] exit_code={process.returncode}")
         except subprocess.TimeoutExpired:
             results.append(f"Timeout [{url}]")

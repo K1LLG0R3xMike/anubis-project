@@ -29,8 +29,7 @@ backend/database.db
 *.sqlite3
 
 # ─── Celery ───────────────────────────────────────────────────────────────────
-celerybeat-schedule
-celerybeat-schedule.db
+celerybeat-schedule*
 celerybeat.pid
 
 # ─── Frontend ─────────────────────────────────────────────────────────────────
