@@ -75,7 +75,7 @@ def scan_api(name, url):
 
     print(f"\n[*] Escaneando APIs en: {scan_url}")
 
-    clean_name  = name.lower().replace(" ", "_")
+    clean_name  = config.safe_report_name(name)
     output_json = os.path.join(REPORTS_DIR, f"{clean_name}_api.json")
 
     cmd = [

@@ -19,7 +19,6 @@ _sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 
 import config  # noqa: E402
 
 REPORTS_DIR = config.report_dir("nikto")
-TARGETS_FILE = config.TARGETS_FILE
 DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 def update_db(url, vuln_count):
@@ -66,7 +65,7 @@ def get_target_name_from_db(url):
     return url.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0].split('.')[0].lower()
 
 def run_nikto(url):
-    clean_name = get_target_name_from_db(url)
+    clean_name = config.safe_report_name(get_target_name_from_db(url))
     print(f"\n[*] Analizando Nikto: {url} -> {clean_name}.json")
     
     raw_output = os.path.join(REPORTS_DIR, f"raw_{clean_name}.json")

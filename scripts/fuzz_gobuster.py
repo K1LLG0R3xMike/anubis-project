@@ -40,7 +40,7 @@ def update_db_status(url, message):
         print(f"Error actualizando DB: {e}")
 
 def run_gobuster(name, url):
-    clean_name = name.lower().replace(" ", "_")
+    clean_name = config.safe_report_name(name)
     final_output_file = os.path.join(OUTPUT_DIR, f"{clean_name}.json")
     
     # Limpiamos URL (quitar fragmentos #)

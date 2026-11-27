@@ -139,10 +139,12 @@ export default function Dashboard() {
     if (!targetName || !targetUrl) return;
     setLaunching(true);
     try {
-      await axios.post(`${BASE}/targets/`, { name: targetName, url: targetUrl });
+      // Crea el target y escanea SOLO ese (antes /run-${mod} escaneaba TODOS
+      // los targets; ahora /run-individual sobre el target recién creado).
+      const { data: target } = await axios.post(`${BASE}/targets/`, { name: targetName, url: targetUrl });
       const selected = Object.entries(scanConfig).filter(([, v]) => v).map(([k]) => k);
       for (const mod of selected) {
-        await axios.post(`${BASE}/run-${mod}`);
+        await axios.post(`${BASE}/run-individual/${mod}`, { url: target.url, target_id: target.id });
       }
       setIsModalOpen(false);
       setTargetName('');
