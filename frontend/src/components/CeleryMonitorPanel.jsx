@@ -5,8 +5,7 @@ import { API_BASE as BASE } from '../api';
 
 const QUEUE_LABEL = {
   light:  { label: 'Light',  desc: 'waf · whatweb · headers · certs', color: '#9aa8ff' },
-  heavy:  { label: 'Heavy',  desc: 'zap · nikto',                     color: '#ff8f06' },
-  attack: { label: 'Attack', desc: 'execute_attack_run',              color: '#ff6e84' },
+  heavy:  { label: 'Heavy',  desc: 'zap · nikto · vector agent IA',   color: '#ff8f06' },
   beat:   { label: 'Beat',   desc: 'scheduler',                       color: '#9aa8ff' },
 };
 

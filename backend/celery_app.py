@@ -11,10 +11,14 @@ celery_app = Celery(
 )
 
 # ── Colas de ejecución ────────────────────────────────────────────────────────
-# heavy:  ZAP y Nikto (lanzan Firefox/GeckoDriver, consumen /tmp y CPU)
+# heavy:  ZAP y Nikto (lanzan Firefox/GeckoDriver, consumen /tmp y CPU).
+#         El Vector Agent IA (run_vector_agent_task) también va a 'heavy'.
 # light:  WAF, WhatWeb, Headers, Certs (rápidos, sin dependencias pesadas)
-# attack: execute_attack_run — orquestación del DAG de Anubis Attack
 # beat:   tareas periódicas del scheduler (nunca deben bloquearse)
+#
+# NOTA: la cola 'attack' (ejecutor DAG) se eliminó junto con ese subsistema.
+# Si tenías un worker/servicio systemd dedicado a --queues=attack, ya no hace
+# falta (ver deploy/ y Anubis_Pendientes.txt).
 #
 # Para ejecución estrictamente serial de escaneos pesados, arrancar un worker
 # dedicado a la cola heavy con concurrencia 1:
@@ -22,7 +26,6 @@ celery_app = Celery(
 celery_app.conf.task_queues = (
     Queue('heavy'),
     Queue('light'),
-    Queue('attack'),
     Queue('beat'),
 )
 celery_app.conf.task_default_queue = 'light'

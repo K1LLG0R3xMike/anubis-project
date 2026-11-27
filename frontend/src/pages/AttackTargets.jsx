@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import AttackPlanViewer from '../components/AttackPlanViewer';
 import LiveTerminal from '../components/LiveTerminal';
-import EvidenceGallery from '../components/EvidenceGallery';
 import CeleryMonitorPanel from '../components/CeleryMonitorPanel';
 
 import { API_BASE as BASE, WS_BASE } from '../api';
@@ -20,14 +18,6 @@ const STATUS_COLOR = {
   Escaneando: '#ff9800',
   Error:      '#FF3131',
   Pendiente:  'rgba(255,255,255,0.3)',
-};
-
-const RUN_STATUS_COLOR = {
-  completed: '#4ade80',
-  running:   '#facc15',
-  planned:   '#facc15',
-  failed:    '#FF3131',
-  aborted:   '#fb923c',
 };
 
 function PulsingDot() {
@@ -163,21 +153,16 @@ export default function AttackTargets() {
             setVectorRunResult(r.data);
             setVectorRunPhase('done');
           }
-        } catch {}
+        } catch { /* run aún no consultable: reintenta en el próximo tick */ }
       }, 2500);
-    } catch (e) {
+    } catch {
       setVectorRunPhase('idle');
     }
   }, [selected, vectorModal, vectorInstructions]);
 
-  // ── Attack Run ────────────────────────────────────────────────────────────
-  const [authorizations, setAuthorizations]               = useState([]);
-  const [activeRun, setActiveRun]                         = useState(null);
-  const [runResults, setRunResults]                       = useState([]);
-  const [selectedIntrusiveness, setSelectedIntrusiveness] = useState('active');
-  const [selectedAuthId, setSelectedAuthId]               = useState('');
-  const [attackLaunching, setAttackLaunching]             = useState(false);
-  const [showAuthForm, setShowAuthForm]                   = useState(false);
+  // ── Autorizaciones ──────────────────────────────────────────────────────────
+  const [authorizations, setAuthorizations] = useState([]);
+  const [showAuthForm, setShowAuthForm]     = useState(false);
   const [authForm, setAuthForm] = useState({
     domain_pattern: '', valid_from: '', valid_until: '',
     authorized_by: 'admin', allowed_intrusiveness: 'active', notes: '',
@@ -190,14 +175,14 @@ export default function AttackTargets() {
     try {
       const r = await axios.get(`${BASE}/targets/?nocache=${Date.now()}`);
       setTargets(r.data);
-    } catch {}
+    } catch { /* red caída: se reintenta en el próximo ciclo */ }
   }, []);
 
   const fetchAuthorizations = useCallback(async () => {
     try {
       const r = await axios.get(`${BASE}/authorized-targets`);
       setAuthorizations(r.data || []);
-    } catch {}
+    } catch { /* red caída: se reintenta al recargar */ }
   }, []);
 
   useEffect(() => {
@@ -231,22 +216,6 @@ export default function AttackTargets() {
       .finally(() => setFindingsLoading(false));
   }, [selectedId]);
 
-  // ── Poll run while active ─────────────────────────────────────────────────
-  useEffect(() => {
-    if (!activeRun || ['completed', 'aborted', 'failed'].includes(activeRun.status)) return;
-    const interval = setInterval(async () => {
-      try {
-        const [runRes, resultsRes] = await Promise.all([
-          axios.get(`${BASE}/attack/runs/${activeRun.id}`),
-          axios.get(`${BASE}/attack/runs/${activeRun.id}/results`),
-        ]);
-        setActiveRun(runRes.data);
-        setRunResults(resultsRes.data || []);
-      } catch {}
-    }, 4000);
-    return () => clearInterval(interval);
-  }, [activeRun]);
-
   // ── Handlers ──────────────────────────────────────────────────────────────
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -256,7 +225,7 @@ export default function AttackTargets() {
       await axios.post(`${BASE}/targets/`, { name: name.trim(), url: url.trim() });
       setName(''); setUrl(''); setAddOpen(false);
       fetchTargets();
-    } catch {}
+    } catch { /* el alta puede fallar por URL duplicada; se ignora en silencio */ }
     finally { setAdding(false); }
   };
 
@@ -264,38 +233,9 @@ export default function AttackTargets() {
     if (!confirm('¿Eliminar este target?')) return;
     try {
       await axios.delete(`${BASE}/targets/${id}`);
-      if (selectedId === id) { setSelectedId(null); setActiveRun(null); setRunResults([]); }
+      if (selectedId === id) setSelectedId(null);
       fetchTargets();
-    } catch {}
-  };
-
-  const launchAttack = async () => {
-    if (!selected) return;
-    setAttackLaunching(true);
-    try {
-      const res = await axios.post(`${BASE}/attack/runs`, {
-        target_id: selected.id,
-        intrusiveness: selectedIntrusiveness,
-        authorized_target_id: selectedAuthId ? parseInt(selectedAuthId) : undefined,
-        confidence_threshold: 0.4,
-      });
-      setActiveRun(res.data);
-      setRunResults([]);
-    } catch (e) {
-      alert(e.response?.data?.detail || 'Error lanzando attack run');
-    } finally {
-      setAttackLaunching(false);
-    }
-  };
-
-  const abortRun = async () => {
-    if (!activeRun) return;
-    try {
-      await axios.post(`${BASE}/attack/runs/${activeRun.id}/abort`);
-      setActiveRun(r => ({ ...r, status: 'aborted' }));
-    } catch (e) {
-      alert(e.response?.data?.detail || 'Error al abortar');
-    }
+    } catch { /* si falla el borrado, el target reaparece en el próximo fetch */ }
   };
 
   const registerAuthorization = async (e) => {
@@ -327,8 +267,6 @@ export default function AttackTargets() {
       setAiPlanLoading(false);
     }
   };
-
-  const runBelongsToSelected = activeRun && selected && activeRun.target_id === selected.id;
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -440,81 +378,31 @@ export default function AttackTargets() {
                     />
                   </div>
 
-                  {/* ── Attack Run controls ────────────────────────────────── */}
+                  {/* ── Autorizaciones ─────────────────────────────────────── */}
                   <div>
                     <p className="text-[9px] font-bold uppercase tracking-[0.2em] mb-2"
-                       style={{ color: 'rgba(255,255,255,0.25)' }}>attack_run</p>
+                       style={{ color: 'rgba(255,255,255,0.25)' }}>autorizaciones</p>
 
-                    <div className="rounded-xl overflow-hidden"
-                         style={{ border: '1px solid rgba(255,49,49,0.2)' }}>
-
-                      {/* Controls row */}
-                      <div className="px-4 py-3 flex flex-wrap items-end gap-3"
-                           style={{ background: 'rgba(20,4,4,0.5)' }}>
-
-                        <div className="flex flex-col gap-1">
-                          <label className="text-[9px] font-bold uppercase tracking-wider"
-                                 style={{ color: 'rgba(255,255,255,0.3)' }}>Intrusividad</label>
-                          <select value={selectedIntrusiveness}
-                                  onChange={e => setSelectedIntrusiveness(e.target.value)}
-                                  style={{ background: '#1a0505', border: '1px solid rgba(255,49,49,0.25)', color: 'white', borderRadius: 8, padding: '5px 9px', fontSize: 11 }}>
-                            <option value="passive">Passive</option>
-                            <option value="active">Active</option>
-                            <option value="exploitive">Exploitive</option>
-                          </select>
-                        </div>
-
-                        <div className="flex flex-col gap-1">
-                          <label className="text-[9px] font-bold uppercase tracking-wider"
-                                 style={{ color: 'rgba(255,255,255,0.3)' }}>Autorización</label>
-                          <select value={selectedAuthId}
-                                  onChange={e => setSelectedAuthId(e.target.value)}
-                                  style={{ background: '#1a0505', border: '1px solid rgba(255,49,49,0.25)', color: 'white', borderRadius: 8, padding: '5px 9px', fontSize: 11 }}>
-                            <option value="">Sin autorización</option>
-                            {authorizations.filter(a => a.is_active).map(a => (
-                              <option key={a.id} value={a.id}>
-                                {a.domain_pattern} · {(a.valid_until || '').substring(0, 10)}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <button onClick={launchAttack} disabled={attackLaunching}
-                          className="px-5 py-2 rounded-xl text-xs font-black text-black transition-all hover:scale-105 disabled:opacity-40 flex items-center gap-1.5"
-                          style={{ backgroundColor: R.primary, boxShadow: `0 0 12px ${R.primary}40` }}>
-                          <span className="material-symbols-outlined text-[13px]"
-                                style={{ fontVariationSettings: "'FILL' 1" }}>bolt</span>
-                          {attackLaunching ? 'Lanzando...' : 'LAUNCH'}
-                        </button>
-
-                        {runBelongsToSelected && activeRun && ['planned', 'running'].includes(activeRun.status) && (
-                          <button onClick={abortRun}
-                            className="px-4 py-2 rounded-xl text-xs font-bold text-white transition-all hover:brightness-125"
-                            style={{ border: '1px solid rgba(255,49,49,0.4)' }}>
-                            ■ Abort
-                          </button>
-                        )}
+                    {/* Autorizaciones activas — la compuerta de scope del Vector Agent
+                        se impone en el servidor; esto es solo lectura informativa. */}
+                    {authorizations.filter(a => a.is_active).length === 0 ? (
+                      <p className="text-[9px]" style={{ color: 'rgba(255,255,255,0.25)' }}>
+                        Sin autorizaciones vigentes. Registra una antes de ejecutar un vector.
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {authorizations.filter(a => a.is_active).map(a => (
+                          <div key={a.id} className="flex items-center gap-2 text-[9px] font-mono"
+                               style={{ color: 'rgba(255,255,255,0.5)' }}>
+                            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: '#4ade80' }} />
+                            <span className="truncate">{a.domain_pattern}</span>
+                            <span className="ml-auto shrink-0" style={{ color: 'rgba(255,255,255,0.3)' }}>
+                              {a.allowed_intrusiveness} · {(a.valid_until || '').substring(0, 10)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-
-                      {/* Run status strip */}
-                      {runBelongsToSelected && activeRun && (
-                        <div className="px-4 py-2 flex items-center gap-3"
-                             style={{ background: 'rgba(0,0,0,0.2)', borderTop: '1px solid rgba(255,49,49,0.1)' }}>
-                          <span className="w-1.5 h-1.5 rounded-full"
-                                style={{ backgroundColor: RUN_STATUS_COLOR[activeRun.status] || 'white',
-                                         animation: ['planned','running'].includes(activeRun.status) ? 'pulse-red 1.5s infinite' : undefined }} />
-                          <span className="text-[9px] font-bold uppercase"
-                                style={{ color: 'rgba(255,255,255,0.3)' }}>Run #{activeRun.id}</span>
-                          <span className="text-[10px] font-black"
-                                style={{ color: RUN_STATUS_COLOR[activeRun.status] || 'white' }}>
-                            {(activeRun.status || '').toUpperCase()}
-                          </span>
-                          <span className="text-[9px] ml-auto" style={{ color: 'rgba(255,255,255,0.25)' }}>
-                            {activeRun.node_count} nodos · {activeRun.intrusiveness}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                    )}
 
                     {/* Register auth shortcut */}
                     <div className="mt-2">
@@ -796,30 +684,6 @@ export default function AttackTargets() {
                     </div>
                   )}
 
-                  {/* Run activo */}
-                  {runBelongsToSelected && activeRun && (
-                    <div>
-                      <p className="text-[9px] font-bold uppercase tracking-[0.2em] mb-3"
-                         style={{ color: 'rgba(255,255,255,0.25)' }}>run activo</p>
-                      <div className="rounded-xl px-5 py-4 flex items-center gap-4"
-                           style={{ background: 'rgba(0,0,0,0.25)', border: '1px solid rgba(255,49,49,0.15)' }}>
-                        <span className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: RUN_STATUS_COLOR[activeRun.status] || 'white',
-                                       boxShadow: `0 0 6px ${RUN_STATUS_COLOR[activeRun.status] || 'white'}`,
-                                       animation: ['planned','running'].includes(activeRun.status) ? 'pulse-red 1.5s infinite' : undefined }} />
-                        <div>
-                          <p className="text-sm font-black"
-                             style={{ color: RUN_STATUS_COLOR[activeRun.status] || 'white' }}>
-                            {(activeRun.status || '').toUpperCase()}
-                          </p>
-                          <p className="text-[10px] mt-0.5"
-                             style={{ color: 'rgba(255,255,255,0.3)' }}>
-                            Run #{activeRun.id} · {activeRun.node_count} nodos · {activeRun.intrusiveness}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
@@ -829,45 +693,6 @@ export default function AttackTargets() {
         <CeleryMonitorPanel accentColor={R.primary} panelBg={R.card} tileBg="rgba(10,4,4,0.6)" />
       </div>
 
-      {/* Attack Plan + Terminal + Evidence */}
-      {runBelongsToSelected && activeRun && (
-        <div className="px-8 pb-20 space-y-5">
-          <div className="flex items-center gap-3"
-               style={{ borderTop: '1px solid rgba(255,49,49,0.12)', paddingTop: 20 }}>
-            <span className="w-1 h-4 rounded-full" style={{ backgroundColor: R.primary }} />
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em]"
-               style={{ color: 'rgba(255,255,255,0.25)' }}>
-              attack run #{activeRun.id} — {selected?.name}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-12 gap-5">
-            <div className="col-span-7">
-              <p className="text-[10px] font-bold uppercase tracking-widest mb-2"
-                 style={{ color: 'rgba(255,255,255,0.3)' }}>Attack Plan</p>
-              <AttackPlanViewer
-                plan={activeRun.plan_json
-                  ? (() => { try { return JSON.parse(activeRun.plan_json); } catch { return { nodes: [], target_url: '' }; } })()
-                  : { nodes: [], target_url: '' }}
-                results={runResults}
-              />
-            </div>
-            <div className="col-span-5">
-              <p className="text-[10px] font-bold uppercase tracking-widest mb-2"
-                 style={{ color: 'rgba(255,255,255,0.3)' }}>Live Terminal</p>
-              <LiveTerminal runId={activeRun.id} />
-            </div>
-          </div>
-
-          {runResults.length > 0 && (
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest mb-2"
-                 style={{ color: 'rgba(255,255,255,0.3)' }}>Evidencias</p>
-              <EvidenceGallery results={runResults} />
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Vector execution modal */}
       {vectorModal && (

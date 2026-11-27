@@ -6,7 +6,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UNIT_DIR="$HOME/.config/systemd/user"
 TEMPLATE_DIR="$APP_DIR/deploy/systemd"
-SERVICES=(anubis-backend anubis-frontend anubis-celery anubis-celery-heavy anubis-celery-attack anubis-celery-beat)
+SERVICES=(anubis-backend anubis-frontend anubis-celery anubis-celery-heavy anubis-celery-beat)
 
 echo "==> Instalando AnubisProject en: $APP_DIR"
 
@@ -68,7 +68,7 @@ systemctl --user enable --now "${SERVICES[@]}"
 cat <<EOF
 
 Listo. Estado de los servicios:
-  systemctl --user status anubis-backend anubis-frontend anubis-celery anubis-celery-heavy anubis-celery-attack anubis-celery-beat
+  systemctl --user status anubis-backend anubis-frontend anubis-celery anubis-celery-heavy anubis-celery-beat
 
 Para que los servicios sigan corriendo tras cerrar sesión (sin login gráfico activo):
   loginctl enable-linger $USER

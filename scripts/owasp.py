@@ -31,7 +31,6 @@ ZAP_SESSION_DIR = config.ZAP_SESSION_DIR
 
 # Rutas estándar de tu proyecto
 REPORTS_DIR = config.report_dir("zap") # Carpeta para los JSON de ZAP
-TARGETS_FILE = config.TARGETS_FILE
 DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 os.makedirs(REPORTS_DIR, exist_ok=True)
@@ -259,7 +258,7 @@ def _extract_and_save_alerts(target_url, target_name):
 
 
 def run_zap_engine(target_url, exclude_media=True):
-    target_name = get_target_name_from_db(target_url).lower().replace(" ", "_")
+    target_name = config.safe_report_name(get_target_name_from_db(target_url))
     print(f"\n🚀 MOTOR OWASP ZAP: {target_url} ({target_name})")
 
     try:
@@ -335,12 +334,10 @@ def run_zap_engine(target_url, exclude_media=True):
 if __name__ == "__main__":
     start_zap()
     
-    if not os.path.exists(TARGETS_FILE):
-        print(f"[-] Archivo no encontrado: {TARGETS_FILE}")
+    urls = config.get_all_target_urls()
+    if not urls:
+        print("[-] No hay targets registrados en la BD")
         sys.exit(1)
-
-    with open(TARGETS_FILE, 'r') as f:
-        urls = [line.strip() for line in f if line.strip() and not line.startswith("#")]
 
     had_errors = False
     for url in urls:

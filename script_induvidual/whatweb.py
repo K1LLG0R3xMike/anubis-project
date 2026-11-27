@@ -16,7 +16,6 @@ _sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 
 import config  # noqa: E402
 
 REPORTS_DIR = config.report_dir("whatweb")
-TARGETS_FILE = config.TARGETS_FILE
 DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 def update_db_status(url, message):
@@ -62,7 +61,7 @@ def get_target_name_from_db(url):
     return url.replace('https://', '').replace('http://', '').split('/')[0].split('.')[0].lower()
 
 def run_whatweb(url):
-    clean_name = get_target_name_from_db(url)
+    clean_name = config.safe_report_name(get_target_name_from_db(url))
     temp_raw_file = os.path.join(REPORTS_DIR, f"raw_what_{clean_name}.json")
     final_output_file = os.path.join(REPORTS_DIR, f"{clean_name}.json")
     

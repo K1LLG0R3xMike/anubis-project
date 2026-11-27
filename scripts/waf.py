@@ -16,7 +16,6 @@ _sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 
 import config  # noqa: E402
 
 REPORTS_DIR = config.report_dir("waf")
-TARGETS_FILE = config.TARGETS_FILE
 DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 def update_db(url, waf_name):
@@ -63,7 +62,7 @@ def check_waf(url):
     print(f"\n[*] Analizando: {scan_url}")
     
     # CAMBIO AQU�: Ahora obtenemos el nombre que coincide con el Dashboard
-    clean_name = get_target_name_from_db(url)
+    clean_name = config.safe_report_name(get_target_name_from_db(url))
     final_output = os.path.join(REPORTS_DIR, f"{clean_name}.json")
     
     try:
@@ -106,12 +105,10 @@ def main():
     if not os.path.exists(REPORTS_DIR):
         os.makedirs(REPORTS_DIR, mode=0o777, exist_ok=True)
     
-    if not os.path.exists(TARGETS_FILE):
-        print(f"[-] No existe {TARGETS_FILE}")
+    urls = config.get_all_target_urls()
+    if not urls:
+        print("[-] No hay targets registrados en la BD")
         return
-
-    with open(TARGETS_FILE, 'r') as f:
-        urls = [line.strip() for line in f if line.strip()]
     
     for target in urls:
         # Aseguramos que la URL tenga el protocolo para la consulta en DB
