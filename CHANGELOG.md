@@ -5,6 +5,95 @@ El detalle técnico de cada fase está en el README (secciones **Seguridad — F
 y **Autenticación**). El plan completo por fases está en `Plan_Desarrollo_Anubis.pdf`
 (fuera del repo).
 
+## [Fase 3 — en curso] — 2026-11-27
+
+### Tercera tanda — refactor: fuera el DAG + fuente única de targets
+
+**Eliminado — subsistema DAG de Attack**
+Se trabaja solo con el **Vector Agent IA**. El ejecutor DAG (`attack_scripts/`
+nunca existió, así que toda ejecución devolvía "pendiente") se retira entero:
+- Backend: borrados `attack_orchestrator.py` y `attack_planner.py`; la tarea
+  Celery `execute_attack_run`; los modelos `AttackRun`/`AttackResult`; los
+  schemas `AttackPlan`/`AttackNode`/`AttackRunCreate`/`AttackRunResponse`; los
+  endpoints `POST/GET /attack/runs`, `/attack/runs/{id}`, `/{id}/abort`,
+  `/{id}/results`; la cola Celery `attack` y su unidad systemd
+  (`anubis-celery-attack`).
+- La autorización de scope compartida (`resolve_authorization`,
+  `parse_allowed_modules`, matcher de patrones) se movió de
+  `attack_orchestrator.py` a **`attack_authz.py`** para que el Vector Agent no
+  dependa del subsistema borrado.
+- Frontend: en `AttackTargets.jsx` se quitaron los controles de Attack Run DAG
+  (intrusividad/LAUNCH/abort, run activo, plan/terminal/evidencias y los
+  componentes `AttackPlanViewer`/`EvidenceGallery`). Se conserva el plan IA, la
+  ejecución de vectores (Vector Agent) y el registro/lectura de autorizaciones.
+- Se conservan: `AiAttackPlan` (plan IA que alimenta los vectores),
+  `/attack/ai-plan`, `/attack/vector-run*`, `/authorized-targets` y
+  `AuthorizedTarget`/`AgentCommandAudit`.
+- NOTA: en instalaciones antiguas las tablas `attack_runs`/`attack_results`
+  quedan huérfanas (sin uso); se pueden borrar a mano.
+
+**Cambiado — fuente única de verdad de targets (BD, fuera `sitios.txt`)**
+- Los scripts de escaneo de todos los targets leían `reports/sitios.txt` y el
+  backend lo escribía/reescribía en cada alta/baja — dos fuentes de verdad.
+  Ahora todo sale de la BD: nuevo `config.get_all_target_urls()` y los 6 scripts
+  de `scripts/` (owasp, waf, whatweb, headers, nikto, certs) lo usan. El backend
+  ya no escribe `sitios.txt` y se eliminó `config.TARGETS_FILE`.
+
+### Segunda tanda — 2026-11-27 (seguridad y robustez)
+
+**Seguridad**
+- Path traversal por nombre de target: el nombre del target (texto libre) se
+  usaba tal cual como nombre de archivo (`<nombre>.json`, que se escribe y se
+  borra). Nuevo `config.safe_report_name()` (slug sin `/`, sin `..`, sin
+  ocultos, longitud acotada), usado por los 18 scripts de `scripts/` y
+  `script_induvidual/` que generan reportes.
+- SSRF en `POST /run-individual/{module}`: aceptaba cualquier URL (incl.
+  localhost/Redis/ZAP/metadata cloud). Ahora el host debe pertenecer a un target
+  registrado y se bloquean loopback/link-local/`0.0.0.0`/metadata
+  (169.254.169.254); la LAN privada se permite si el target está registrado. Se
+  resuelve el DNS (best-effort) para frustrar rebinding a loopback. Opt-in:
+  `ANUBIS_ALLOW_LOOPBACK_SCAN=1`.
+
+**Arreglado (robustez)**
+- Locks de deduplicación huérfanos: `POST /system/celery/kill-all` ahora vacía
+  `anubis:scan_lock:*` (con SIGKILL el `finally` del worker no corría → 409
+  durante 90 min hasta expirar el TTL). Si `apply_async` falla, `_enqueue_*`
+  libera el lock que había tomado.
+- `kill-all`: patrones de proceso ampliados (`scripts/*.py`, `kr`, `testssl`,
+  `wafw00f`, `whatweb`, `wfuzz`, `ffuf`); el daemon de ZAP se deja vivo a
+  propósito. Los nietos de proceso (p.ej. `dirb` lanzado por `fuzz_dirb.py`) se
+  matan por grupo de procesos en el worker: `_stream_subprocess`, `run_full_scan`
+  y `run_sequential_scan` lanzan con `start_new_session=True` y matan con
+  `os.killpg` al expirar el timeout (antes `proc.kill()` dejaba nietos vivos).
+
+### Primera tanda — 2026-11-26
+
+**Arreglado**
+- `scripts/owasp.py`: `NameError` (`output_file`) al final de `run_zap_engine`
+  que marcaba como error CADA escaneo ZAP completo exitoso. Se elimina el print
+  sobrante (el mensaje ya se imprime dentro de `_extract_and_save_alerts`).
+- Frontend `Dashboard.jsx`: "Lanzar" escaneaba TODOS los targets (`/run-${mod}`);
+  ahora usa `/run-individual/${mod}` sobre el target recién creado.
+- Frontend `AttackSchedule.jsx`: enviaba un payload que el backend no acepta
+  (`{target_id, frequency, time}`) → 422 silencioso. Ahora manda
+  `{target_ids, modules, scheduled_at, repeat}`. Corregida la visualización
+  (leía `s.frequency`/`s.time`/`s.target_id`, que no existen) y los `catch {}`
+  vacíos (ahora informan del error).
+- Scheduler (`tasks.py check_and_run_schedules`): (1) una fecha inválida en un
+  schedule ya no aborta el procesado de los demás (cada uno en su try/except);
+  (2) los schedules `once` ya no se pierden si Beat no corre en ese minuto exacto
+  (se disparan si la hora ya pasó). Normalización naive/aware de la fecha.
+- WebSockets (`/ws/vector-run`, `/ws/attack`, `/ws/scan`): hacían busy-poll cada
+  50ms y el idle timeout nunca vencía (`get_message()` devolvía `None` al
+  instante). Ahora `get_message(timeout=1.0)` bloquea de verdad y el timeout de
+  600s funciona; `/ws/scan` ya no se cuelga si nunca llega `[DONE]`.
+
+**Pendiente en Fase 3** (ver Anubis_Pendientes.txt)
+- kill-all (cobertura de herramientas y grupos de procesos) y locks huérfanos;
+  saneo de nombres de archivo de reportes; SSRF en /run-individual; fuente única
+  de targets (BD vs sitios.txt); vía DAG de Attack (eliminar o implementar);
+  optimización de arranque de herramientas (ZAP headless, heap JVM, hilos).
+
 ## [Fase 2 — en curso] — 2026-11-26
 
 Aislamiento del Vector Agent. El agente ejecuta comandos propuestos por una IA

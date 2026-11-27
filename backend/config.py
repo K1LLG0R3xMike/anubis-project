@@ -15,6 +15,7 @@ Las variables de entorno ya definidas tienen prioridad sobre el .env.
 Ver backend/.env.example para la lista completa.
 """
 import os
+import re as _re
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.path.join(BACKEND_DIR, ".env")
@@ -54,7 +55,7 @@ REPORTS_DIR = _path("ANUBIS_REPORTS_DIR", os.path.join(PROJECT_ROOT, "reports"))
 LOGS_DIR = _path("ANUBIS_LOGS_DIR", os.path.join(PROJECT_ROOT, "logs"))
 SCRIPTS_FULL_DIR = os.path.join(PROJECT_ROOT, "scripts")
 SCRIPTS_INDIVIDUAL_DIR = os.path.join(PROJECT_ROOT, "script_induvidual")
-TARGETS_FILE = os.path.join(REPORTS_DIR, "sitios.txt")
+# La lista de targets vive en la BD (ver get_all_target_urls); ya no en sitios.txt.
 DOCX_TEMPLATE = _path(
     "ANUBIS_DOCX_TEMPLATE",
     os.path.join(PROJECT_ROOT, "Pruebas Hardening OpenClaw.docx"),
@@ -64,6 +65,56 @@ DOCX_TEMPLATE = _path(
 def report_dir(module: str) -> str:
     """Carpeta de reportes JSON de un módulo (reports/<module>)."""
     return os.path.join(REPORTS_DIR, module)
+
+
+def get_all_target_urls():
+    """URLs de todos los targets registrados en la BD — fuente ÚNICA de verdad.
+
+    Reemplaza la antigua lista de reports/sitios.txt. La usan los scripts de
+    escaneo de todos los targets (scripts/*.py). psycopg2 se importa de forma
+    perezosa para no acoplar config a un driver de BD en tiempo de import (los
+    scripts pueden ejecutarse con otro intérprete)."""
+    if not DATABASE_URL:
+        print("[config] DATABASE_URL no definido; no hay targets que leer.")
+        return []
+    try:
+        import psycopg2
+        conn = psycopg2.connect(DATABASE_URL)
+        cur = conn.cursor()
+        cur.execute("SELECT url FROM targets WHERE url IS NOT NULL AND url <> '' ORDER BY id")
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+        return [r[0].strip() for r in rows if r[0] and r[0].strip()]
+    except Exception as e:
+        print(f"[config] No se pudieron leer los targets de la BD: {e}")
+        return []
+
+
+_SAFE_NAME_RE = _re.compile(r"[^a-z0-9._-]+")
+
+
+def safe_report_name(raw, fallback: str = "target") -> str:
+    """Nombre de archivo seguro para reports/ a partir del nombre del target.
+
+    El nombre del target es texto libre que elige el usuario y luego se usa
+    como nombre de archivo (`<nombre>.json`, que se escribe Y se borra). Sin
+    sanear, un nombre como '../../etc/algo' o con barras permite escribir o
+    borrar archivos fuera de la carpeta de reportes (path traversal). Aquí:
+      - se descarta cualquier componente de ruta (basename),
+      - se pasa a minúsculas y los espacios a '_',
+      - solo se conservan [a-z0-9._-],
+      - se eliminan los '..' y los puntos/guiones de los extremos,
+      - se limita la longitud.
+    Si el resultado queda vacío, se usa `fallback`.
+    """
+    name = os.path.basename(str(raw or "")).strip().lower()
+    name = name.replace(" ", "_")
+    name = _SAFE_NAME_RE.sub("_", name)       # solo [a-z0-9._-]
+    name = name.replace("..", "_")            # nunca recorrido de rutas
+    name = _re.sub(r"_{2,}", "_", name)       # colapsa '_' repetidos
+    name = name.strip("._-")[:100].strip("._-")
+    return name or fallback
 
 
 # ─── Base de datos ────────────────────────────────────────────────────────────

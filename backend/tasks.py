@@ -5,12 +5,41 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from celery_app import celery_app
 from celery.exceptions import SoftTimeLimitExceeded
 import subprocess
+import signal
 import hashlib
 import re
 import threading
 import queue
 import time
 import redis as redis_lib
+
+
+def _kill_group(proc):
+    """Mata el proceso y TODO su grupo (hijos y nietos: p.ej. dirb/gobuster
+    lanzados por fuzz_*.py, que son nietos del worker). `proc.kill()` solo mata
+    al hijo directo y deja los nietos huérfanos corriendo. Requiere que el
+    proceso se lanzara con start_new_session=True (grupo propio)."""
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _run_grouped(cmd, timeout):
+    """Como subprocess.run(timeout=...) pero, al expirar, mata el grupo de
+    procesos completo en vez de solo el hijo directo (que dejaría nietos vivos).
+    Propaga subprocess.TimeoutExpired igual que subprocess.run."""
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        proc.wait()
+        raise
+    return proc
 
 # Mismo cliente Redis que main.py usa para los locks (db=1)
 _scan_redis = redis_lib.Redis(host='localhost', port=6379, db=1, decode_responses=True)
@@ -55,6 +84,7 @@ def _stream_subprocess(cmd: list, channel: str, timeout: int = 4500) -> int:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,
+        start_new_session=True,  # grupo propio: permite matar también a los nietos
     )
 
     line_queue = queue.Queue()
@@ -84,14 +114,14 @@ def _stream_subprocess(cmd: list, channel: str, timeout: int = 4500) -> int:
             _log_redis.publish(channel, line)
 
     if timed_out:
-        proc.kill()
+        _kill_group(proc)
         _log_redis.publish(channel, '[TIMEOUT] Escaneo superó el límite de tiempo')
         proc.wait()
     else:
         try:
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            _kill_group(proc)
             proc.wait()
 
     return proc.returncode
@@ -108,7 +138,7 @@ def run_full_scan(module_type: str):
 
     script_path = os.path.join(scripts_dir, script_name)
     try:
-        process = subprocess.run(['python3', script_path], timeout=4500)
+        process = _run_grouped(['python3', script_path], timeout=4500)
         return f"Resultado {module_type}: exit_code={process.returncode}"
     except subprocess.TimeoutExpired:
         return f"Timeout ejecutando {module_type}"
@@ -158,7 +188,7 @@ def run_sequential_scan(module_type: str, target_urls: list):
     results = []
     for url in target_urls:
         try:
-            process = subprocess.run(['python3', script_path, url], timeout=4500)
+            process = _run_grouped(['python3', script_path, url], timeout=4500)
             results.append(f"OK [{url}] exit_code={process.returncode}")
         except subprocess.TimeoutExpired:
             results.append(f"Timeout [{url}]")
@@ -274,7 +304,7 @@ def run_vector_agent_task(self, run_id: int):
         # Antes la intrusividad venía del JSON del vector (controlable desde el
         # navegador). Ahora se toma de la autorización vigente del servidor, que
         # también fija qué módulos se permiten.
-        from attack_orchestrator import resolve_authorization, parse_allowed_modules
+        from attack_authz import resolve_authorization, parse_allowed_modules
         auth = resolve_authorization(db, target.url)
         if auth is None:
             msg = (f"No existe autorización vigente para '{target.url}'. "
@@ -476,17 +506,28 @@ def check_and_run_schedules():
     try:
         schedules = db.query(Schedule).all()
         for schedule in schedules:
+          # Cada schedule en su propio try: una fecha inválida en uno NO debe
+          # abortar el resto (antes el try englobaba todo el bucle).
+          try:
             # Evitar doble disparo en el mismo minuto
             if schedule.last_run == current_minute:
                 continue
 
-            scheduled_dt = datetime.fromisoformat(schedule.scheduled_at)
+            try:
+                scheduled_dt = datetime.fromisoformat(schedule.scheduled_at)
+            except (ValueError, TypeError):
+                print(f"[Beat] Schedule {schedule.id} con fecha inválida "
+                      f"({schedule.scheduled_at!r}) — se ignora")
+                continue
+            # Normalizar a naive (comparamos contra datetime.now() naive)
+            if scheduled_dt.tzinfo is not None:
+                scheduled_dt = scheduled_dt.replace(tzinfo=None)
             should_run = False
 
             if schedule.repeat == 'once':
-                window_start = now.replace(second=0, microsecond=0)
-                window_end = window_start + timedelta(minutes=1)
-                should_run = window_start <= scheduled_dt < window_end
+                # Dispara si la hora programada ya llegó (o pasó): así un 'once'
+                # no se pierde si beat no corrió justo en ese minuto exacto.
+                should_run = scheduled_dt <= now
             elif schedule.repeat == 'daily':
                 should_run = (scheduled_dt.hour == now.hour and
                               scheduled_dt.minute == now.minute)
@@ -534,6 +575,10 @@ def check_and_run_schedules():
             else:
                 schedule.last_run = current_minute
             db.commit()
+          except Exception as se:
+            # Un fallo procesando UN schedule no debe tumbar los demás.
+            db.rollback()
+            print(f"[Beat] Error procesando schedule {getattr(schedule, 'id', '?')}: {se}")
 
     except Exception as e:
         print(f"[Beat] Error en check_and_run_schedules: {e}")

@@ -29,7 +29,6 @@ _sys.path.insert(1, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 
 import config  # noqa: E402
 
 REPORTS_DIR = config.report_dir("headers")
-TARGETS_FILE = config.TARGETS_FILE
 DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 SECURITY_HEADERS = [
@@ -65,7 +64,7 @@ def get_target_name_from_db(url):
 
 def analyze_security_headers(url):
     # CAMBIO AQU�: Ahora obtenemos el nombre que coincide con el Dashboard
-    clean_name = get_target_name_from_db(url)
+    clean_name = config.safe_report_name(get_target_name_from_db(url))
     
     full_url = url if url.startswith('http') else 'https://' + url
     print(f"[*] Analizando cabeceras: {full_url} -> {clean_name}.json")

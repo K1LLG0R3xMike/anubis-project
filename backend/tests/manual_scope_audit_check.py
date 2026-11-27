@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import datetime, timezone, timedelta
 import config, database
 from attack_models import AuthorizedTarget, AgentCommandAudit
-from attack_orchestrator import resolve_authorization, parse_allowed_modules
+from attack_authz import resolve_authorization, parse_allowed_modules
 import json
 
 db = database.SessionLocal()

@@ -62,7 +62,7 @@ export default function AttackSchedule() {
       ]);
       setTargets(tr.data);
       setSchedules(sr.data);
-    } catch {}
+    } catch (e) { console.error('Error cargando schedules:', e); }
   }, []);
 
   useEffect(() => {
@@ -76,12 +76,26 @@ export default function AttackSchedule() {
     if (!form.target_id) return;
     setSaving(true);
     try {
-      await axios.post(`${BASE}/schedules/`, form);
+      // El backend espera {target_ids, modules, scheduled_at, repeat}; antes se
+      // enviaba el form crudo {target_id, frequency, time, modules} → 422.
+      const [hh, mm] = (form.time || '00:00').split(':');
+      const dt = new Date();
+      dt.setHours(Number(hh), Number(mm), 0, 0);
+      if (form.frequency === 'once' && dt < new Date()) dt.setDate(dt.getDate() + 1);
+      const p = (n) => String(n).padStart(2, '0');
+      const scheduled_at = `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}T${p(dt.getHours())}:${p(dt.getMinutes())}:00`;
+      await axios.post(`${BASE}/schedules/`, {
+        target_ids: [Number(form.target_id)],
+        modules: form.modules,
+        scheduled_at,
+        repeat: form.frequency,
+      });
       setAddOpen(false);
       setForm({ target_id: '', frequency: 'weekly', time: '02:00', modules: ALL_MODULES });
       fetchAll();
-    } catch {}
-    finally { setSaving(false); }
+    } catch (e) {
+      alert('Error al guardar: ' + (e.response?.data?.detail || e.message));
+    } finally { setSaving(false); }
   };
 
   const handleDelete = async (id) => {
@@ -89,7 +103,7 @@ export default function AttackSchedule() {
     try {
       await axios.delete(`${BASE}/schedules/${id}`);
       fetchAll();
-    } catch {}
+    } catch (e) { alert('Error al eliminar: ' + (e.response?.data?.detail || e.message)); }
   };
 
   const toggleModule = (mod) => {
@@ -173,7 +187,14 @@ export default function AttackSchedule() {
         ) : (
           <div className="space-y-3">
             {schedules.map(s => {
-              const tgt = targets.find(t => t.id === s.target_id);
+              // El backend devuelve target_ids/target_name/scheduled_at/repeat,
+              // no target_id/frequency/time. Derivamos lo que se muestra.
+              const firstId = (s.target_ids && s.target_ids[0]) ?? s.target_id;
+              const tgt = targets.find(t => t.id === firstId);
+              const schedDate = s.scheduled_at ? new Date(s.scheduled_at) : null;
+              const schedTime = schedDate
+                ? `${String(schedDate.getHours()).padStart(2, '0')}:${String(schedDate.getMinutes()).padStart(2, '0')}`
+                : '—';
               const sc = STATUS_COLOR[s.status] || 'rgba(255,255,255,0.3)';
               return (
                 <div key={s.id} className="flex items-center gap-4 rounded-xl px-5 py-4"
@@ -189,7 +210,7 @@ export default function AttackSchedule() {
 
                   {/* Target */}
                   <div className="flex-1 min-w-0">
-                    <p className="font-bold text-white">{tgt?.name || `Target #${s.target_id}`}</p>
+                    <p className="font-bold text-white">{tgt?.name || s.target_name || `Target #${firstId}`}</p>
                     <p className="font-mono text-xs" style={{ color: 'rgba(255,255,255,0.35)' }}>
                       {tgt?.url}
                     </p>
@@ -197,13 +218,13 @@ export default function AttackSchedule() {
 
                   {/* Freq */}
                   <div className="text-center">
-                    <p className="font-mono text-xs font-bold text-white">{FREQ_OPTS.find(f => f.value === s.frequency)?.label || s.frequency}</p>
+                    <p className="font-mono text-xs font-bold text-white">{FREQ_OPTS.find(f => f.value === s.repeat)?.label || s.repeat}</p>
                     <p className="font-mono text-[10px]" style={{ color: 'rgba(255,255,255,0.3)' }}>frecuencia</p>
                   </div>
 
                   {/* Time */}
                   <div className="text-center">
-                    <p className="font-mono text-sm font-black" style={{ color: R.primary }}>{s.time || '—'}</p>
+                    <p className="font-mono text-sm font-black" style={{ color: R.primary }}>{schedTime}</p>
                     <p className="font-mono text-[10px]" style={{ color: 'rgba(255,255,255,0.3)' }}>hora</p>
                   </div>
 
