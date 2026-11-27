@@ -53,7 +53,7 @@ def _wordlist_size():
 PROGRESS_EVERY = 25
 
 def run_dirb(name, url):
-    clean_name = name.lower().replace(" ", "_")
+    clean_name = config.safe_report_name(name)
     final_output_file = os.path.join(OUTPUT_DIR, f"{clean_name}.json")
 
     print(f"[*] DIRB: Escaneando {url}...")

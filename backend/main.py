@@ -19,6 +19,9 @@ import hashlib
 import re
 import redis as redis_lib
 import time
+import ipaddress
+import socket
+from urllib.parse import urlparse
 from io import BytesIO
 from fastapi import APIRouter, BackgroundTasks
 
@@ -44,7 +47,12 @@ def _enqueue_full_scan(module: str, queue: str):
     """Valida deduplicación y encola run_full_scan en la cola indicada."""
     lock_key = f"anubis:scan_lock:{module}"
     _acquire_scan_lock(lock_key, module)
-    task = run_full_scan.apply_async(args=[module], queue=queue)
+    try:
+        task = run_full_scan.apply_async(args=[module], queue=queue)
+    except Exception:
+        # Si no se pudo encolar, liberar el lock para no dejar un 409 colgado
+        _scan_redis.delete(lock_key)
+        raise
     return task
 
 def _enqueue_individual_scan(module: str, url: str, queue: str, target_id: int = None, exclude_media: bool = True):
@@ -52,11 +60,16 @@ def _enqueue_individual_scan(module: str, url: str, queue: str, target_id: int =
     url_hash = hashlib.md5(url.encode()).hexdigest()[:8]
     lock_key = f"anubis:scan_lock:individual:{module}:{url_hash}"
     _acquire_scan_lock(lock_key, f"{module}:{url}")
-    task = run_individual_scan.apply_async(
-        args=[module, url],
-        kwargs={"target_id": target_id, "exclude_media": exclude_media},
-        queue=queue,
-    )
+    try:
+        task = run_individual_scan.apply_async(
+            args=[module, url],
+            kwargs={"target_id": target_id, "exclude_media": exclude_media},
+            queue=queue,
+        )
+    except Exception:
+        # Si no se pudo encolar, liberar el lock para no dejar un 409 colgado
+        _scan_redis.delete(lock_key)
+        raise
     return task
 
 # --- IMPORTACIONES ---
@@ -110,10 +123,9 @@ from fastapi.responses import JSONResponse
 from fastapi import WebSocket, WebSocketDisconnect
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-# Attack module imports
-from attack_models import AuthorizedTarget, AttackRun, AttackResult
-from attack_schemas import AuthorizedTargetCreate, AttackRunCreate, AttackPlan
-from attack_planner import plan_from_target
+# Attack module imports (solo Vector Agent IA + autorización; el ejecutor DAG se eliminó)
+from attack_models import AuthorizedTarget
+from attack_schemas import AuthorizedTargetCreate
 
 def _cors_headers(request) -> dict:
     """Los 500 los gestiona ServerErrorMiddleware, que queda fuera de CORS:
@@ -185,13 +197,8 @@ def create_target(target: TargetCreate, db: Session = Depends(database.get_db)):
     db.add(db_target)
     db.commit()
     db.refresh(db_target)
-    
-    try:
-        with open(config.TARGETS_FILE, "a") as f:
-            f.write(f"{target.url}\n")
-    except Exception as e:
-        print(f"Error escribiendo sitios.txt: {e}")
-        
+    # La BD es la única fuente de verdad de los targets; los scripts de escaneo
+    # de todos los targets los leen de aquí (config.get_all_target_urls()).
     return db_target
 
 # ─── Autenticación (Fase 1) ───────────────────────────────────────────────────
@@ -264,18 +271,12 @@ def delete_target(target_id: int, db: Session = Depends(database.get_db)):
     target = db.query(models.Target).filter(models.Target.id == target_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="Objetivo no encontrado")
-    url_a_borrar = target.url.strip()
 
     # Cascade delete: target_id no es una FK real en el esquema, así que hay
     # que limpiar a mano cada tabla que lo referencia para no dejar huérfanos.
     db.query(models.Finding).filter(models.Finding.target_id == target_id).delete()
     db.query(models.VectorRun).filter(models.VectorRun.target_id == target_id).delete()
     db.query(models.AiAttackPlan).filter(models.AiAttackPlan.target_id == target_id).delete()
-
-    run_ids = [r.id for r in db.query(AttackRun.id).filter(AttackRun.target_id == target_id).all()]
-    if run_ids:
-        db.query(AttackResult).filter(AttackResult.run_id.in_(run_ids)).delete(synchronize_session=False)
-        db.query(AttackRun).filter(AttackRun.id.in_(run_ids)).delete(synchronize_session=False)
 
     # Schedule puede apuntar a varios targets a la vez (target_ids JSON); solo
     # se borra el schedule completo si este era el único target, si no se le
@@ -296,19 +297,7 @@ def delete_target(target_id: int, db: Session = Depends(database.get_db)):
 
     db.delete(target)
     db.commit()
-
-    ruta_txt = config.TARGETS_FILE
-    if os.path.exists(ruta_txt):
-        try:
-            with open(ruta_txt, "r") as f:
-                lineas = f.readlines()
-            lineas_filtradas = [linea for linea in lineas if linea.strip() != url_a_borrar]
-            with open(ruta_txt, "w") as f:
-                f.writelines(lineas_filtradas)
-        except Exception as e:
-            print(f"Error al actualizar sitios.txt: {e}")
-
-    return {"message": "Objetivo eliminado de la BD y del archivo de texto"}
+    return {"message": "Objetivo eliminado de la BD"}
 
 # --- ENDPOINTS DE SCHEDULES ---
 
@@ -401,11 +390,86 @@ class IndividualScanRequest(BaseModel):
     target_id: Optional[int] = None
     exclude_media: bool = True
 
+def _scan_hostname(raw: str):
+    """Hostname de una URL/host suelto, o None si no se puede extraer."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw if "://" in raw else f"//{raw}", scheme="http")
+    return parsed.hostname
+
+
+# Permitir escaneo de loopback/metadata solo si se activa explícitamente
+# (Anubis corre sus propios servicios internos ahí: Redis, PostgreSQL, ZAP,
+# el backend... escanearlos a través del propio scanner sería un SSRF).
+_ALLOW_LOOPBACK_SCAN = os.getenv("ANUBIS_ALLOW_LOOPBACK_SCAN", "").lower() in ("1", "true", "yes")
+
+
+def _blocked_scan_reason(hostname: str):
+    """Motivo por el que NO se debe escanear este host (loopback/link-local/
+    metadata cloud), o None si es aceptable. Resuelve el DNS best-effort para
+    frustrar que un dominio apunte a loopback (DNS rebinding)."""
+    if hostname.lower() in ("localhost", "ip6-localhost", "localhost.localdomain"):
+        if not _ALLOW_LOOPBACK_SCAN:
+            return "apunta a localhost"
+    candidates = set()
+    try:
+        ipaddress.ip_address(hostname)
+        candidates.add(hostname)
+    except ValueError:
+        try:
+            for res in socket.getaddrinfo(hostname, None):
+                candidates.add(res[4][0])
+        except Exception:
+            pass
+    for ip in candidates:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if addr.is_loopback and not _ALLOW_LOOPBACK_SCAN:
+            return f"apunta a loopback ({ip})"
+        if addr.is_link_local:          # incluye 169.254.169.254 (metadata) y fe80::/10
+            return f"apunta a link-local/metadata ({ip})"
+        if addr.is_unspecified:
+            return f"es una dirección no especificada ({ip})"
+    return None
+
+
+def _validate_scan_target(db: Session, url: str):
+    """Compuerta anti-SSRF del escaneo individual: el host debe pertenecer a un
+    target registrado y no apuntar a servicios internos de Anubis. Lanza 400."""
+    hostname = _scan_hostname(url)
+    if not hostname:
+        raise HTTPException(status_code=400, detail="URL de escaneo inválida (sin host).")
+
+    registered = set()
+    for (turl,) in db.query(models.Target.url).all():
+        h = _scan_hostname(turl)
+        if h:
+            registered.add(h.lower())
+    if hostname.lower() not in registered:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El host '{hostname}' no corresponde a ningún target registrado. "
+                   f"Regístralo en Targets antes de escanearlo.",
+        )
+
+    reason = _blocked_scan_reason(hostname)
+    if reason:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Escaneo bloqueado: el destino {reason}. "
+                   f"(Define ANUBIS_ALLOW_LOOPBACK_SCAN=1 solo si realmente lo necesitas.)",
+        )
+
+
 @app.post("/run-individual/{module}")
 def run_individual_scan_endpoint(module: str, request: IndividualScanRequest, db: Session = Depends(database.get_db)):
     info = discover_modules().get(module)
     if not info or not info["script_individual"]:
         raise HTTPException(status_code=404, detail=f"Módulo '{module}' no disponible para escaneo individual (falta el script en script_induvidual/)")
+    _validate_scan_target(db, request.url)
     queue = get_module_queue(db, module)
     task = _enqueue_individual_scan(module, request.url, queue, request.target_id, request.exclude_media)
     return {
@@ -463,9 +527,6 @@ def _describe_task(name, args):
         urls = args[1] if len(args) > 1 else []
         n = len(urls) if isinstance(urls, list) else 0
         return module_label(mod) if mod else mod, f"{n} target(s)"
-    if name == "tasks.execute_attack_run":
-        run_id = args[0] if args else None
-        return "Anubis Attack (DAG)", f"run #{run_id}" if run_id is not None else None
     if name == "tasks.run_vector_agent_task":
         run_id = args[0] if args else None
         return "Vector Agent IA", f"run #{run_id}" if run_id is not None else None
@@ -529,12 +590,21 @@ def get_celery_status():
 # Un revoke(terminate=True) solo mata al hijo directo del worker — estos
 # quedan huérfanos y siguen corriendo, como se vio con fuzz_dirb (116 min
 # colgado sin que nada lo cortara). Se matan aparte por patrón de proceso.
+# NOTA: no se incluye zap/java a propósito — el daemon de ZAP debe seguir vivo
+# para reutilizarse entre escaneos (matarlo dejaría a ZAP sin arrancar).
 _SCANNER_PROCESS_PATTERNS = [
     "script_induvidual/.*\\.py",
+    "scripts/.*\\.py",
     r"\bdirb\b",
     r"\bgobuster\b",
     r"\bnikto\b",
     r"\bkiterunner\b",
+    r"\bkr\b",
+    r"\btestssl(\.sh)?\b",
+    r"\bwafw00f\b",
+    r"\bwhatweb\b",
+    r"\bwfuzz\b",
+    r"\bffuf\b",
 ]
 
 @app.post("/system/celery/kill-all")
@@ -554,6 +624,9 @@ def kill_all_celery_tasks():
 
     _celery.control.purge()
 
+    # Los nietos de proceso (p.ej. dirb lanzado por fuzz_dirb.py) se cubren
+    # añadiendo el patrón de la propia herramienta a la lista; el worker además
+    # los mata por grupo de procesos al expirar el timeout (ver _stream_subprocess).
     killed_patterns = []
     for pattern in _SCANNER_PROCESS_PATTERNS:
         try:
@@ -563,10 +636,23 @@ def kill_all_celery_tasks():
         except Exception:
             pass
 
+    # Liberar los locks de deduplicación: con SIGKILL el `finally` que los borra
+    # en el worker no llega a correr, y quedarían en 409 hasta que expire el TTL
+    # (90 min). Al matar todo, los soltamos nosotros.
+    freed_locks = 0
+    try:
+        keys = list(_scan_redis.scan_iter("anubis:scan_lock:*"))
+        if keys:
+            freed_locks = _scan_redis.delete(*keys)
+    except Exception:
+        pass
+
     return {
-        "message": f"{len(task_ids)} tarea(s) terminada(s), colas vaciadas.",
+        "message": f"{len(task_ids)} tarea(s) terminada(s), colas vaciadas, "
+                   f"{freed_locks} lock(s) liberado(s).",
         "killed_task_ids": task_ids,
         "killed_process_patterns": killed_patterns,
+        "freed_locks": freed_locks,
     }
 
 @app.post("/system/celery/restart-workers")
@@ -1514,145 +1600,6 @@ def _serialize_auth(a: AuthorizedTarget) -> dict:
         "notes": a.notes,
         "is_active": is_active,
         "created_at": str(a.created_at),
-    }
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# ATTACK MODULE — Attack Runs
-# ─────────────────────────────────────────────────────────────────────────────
-
-@app.post("/attack/runs", status_code=201)
-def create_attack_run(data: AttackRunCreate, request: Request, db: Session = Depends(database.get_db)):
-    target = db.query(models.Target).filter(models.Target.id == data.target_id).first()
-    if not target:
-        raise HTTPException(status_code=404, detail="Target no encontrado")
-
-    plan = plan_from_target(
-        db=db,
-        target_id=data.target_id,
-        max_intrusiveness=data.intrusiveness,
-        confidence_threshold=data.confidence_threshold,
-        finding_ids=data.finding_ids,
-    )
-    if plan is None:
-        raise HTTPException(
-            status_code=422,
-            detail="No hay findings que activar en este target con los parámetros indicados"
-        )
-
-    run = AttackRun(
-        target_id=data.target_id,
-        authorized_target_id=data.authorized_target_id,
-        plan_json=plan.model_dump_json(),
-        intrusiveness=data.intrusiveness,
-        status="planned",
-        abort_requested=False,
-        created_by=auth.current_user(request)["username"],
-    )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
-    # Encolar tarea Celery en cola "attack"
-    from celery_app import celery_app as _celery
-    _celery.send_task("tasks.execute_attack_run", args=[run.id], queue="attack")
-
-    return {
-        "id": run.id,
-        "target_id": run.target_id,
-        "status": run.status,
-        "intrusiveness": run.intrusiveness,
-        "node_count": len(plan.nodes),
-        "plan_summary": plan.summary(),
-        "plan_json": run.plan_json,
-        "created_at": str(run.created_at),
-    }
-
-
-@app.get("/attack/runs")
-def list_attack_runs(target_id: Optional[int] = None, db: Session = Depends(database.get_db)):
-    q = db.query(AttackRun).order_by(AttackRun.created_at.desc())
-    if target_id is not None:
-        q = q.filter(AttackRun.target_id == target_id)
-    return [_serialize_run(r, db) for r in q.all()]
-
-
-@app.get("/attack/runs/{run_id}")
-def get_attack_run(run_id: int, db: Session = Depends(database.get_db)):
-    run = db.query(AttackRun).filter(AttackRun.id == run_id).first()
-    if not run:
-        raise HTTPException(status_code=404, detail="Attack run no encontrado")
-    return _serialize_run(run, db)
-
-
-@app.post("/attack/runs/{run_id}/abort")
-def abort_attack_run(run_id: int, db: Session = Depends(database.get_db)):
-    run = db.query(AttackRun).filter(AttackRun.id == run_id).first()
-    if not run:
-        raise HTTPException(status_code=404, detail="Attack run no encontrado")
-    if run.status in ("completed", "aborted", "failed"):
-        raise HTTPException(status_code=409, detail=f"El run ya está en estado '{run.status}'")
-    run.abort_requested = True
-    run.status = "aborted"
-    db.commit()
-    return {"message": f"Run {run_id} marcado para abortar"}
-
-
-@app.get("/attack/runs/{run_id}/results")
-def get_attack_results(run_id: int, db: Session = Depends(database.get_db)):
-    run = db.query(AttackRun).filter(AttackRun.id == run_id).first()
-    if not run:
-        raise HTTPException(status_code=404, detail="Attack run no encontrado")
-    results = db.query(AttackResult).filter(AttackResult.run_id == run_id).all()
-    return [_serialize_result(r) for r in results]
-
-
-def _serialize_run(run: AttackRun, db) -> dict:
-    result_count = db.query(AttackResult).filter(AttackResult.run_id == run.id).count()
-    try:
-        plan = AttackPlan.model_validate_json(run.plan_json)
-        node_count = len(plan.nodes)
-        plan_summary = plan.summary()
-    except Exception:
-        node_count = 0
-        plan_summary = {}
-    return {
-        "id": run.id,
-        "target_id": run.target_id,
-        "authorized_target_id": run.authorized_target_id,
-        "status": run.status,
-        "intrusiveness": run.intrusiveness,
-        "abort_requested": run.abort_requested,
-        "node_count": node_count,
-        "result_count": result_count,
-        "plan_summary": plan_summary,
-        "plan_json": run.plan_json,
-        "created_by": run.created_by,
-        "started_at": str(run.started_at) if run.started_at else None,
-        "completed_at": str(run.completed_at) if run.completed_at else None,
-        "created_at": str(run.created_at) if run.created_at else None,
-    }
-
-
-def _serialize_result(r: AttackResult) -> dict:
-    try:
-        output = json.loads(r.output_json) if r.output_json else None
-    except Exception:
-        output = None
-    return {
-        "id": r.id,
-        "run_id": r.run_id,
-        "node_id": r.node_id,
-        "vector_type": r.vector_type,
-        "status": r.status,
-        "output_json": output,
-        "evidence_path": r.evidence_path,
-        "confirmed_finding": r.confirmed_finding,
-        "confidence_delta": r.confidence_delta,
-        "error_message": r.error_message,
-        "started_at": str(r.started_at) if r.started_at else None,
-        "completed_at": str(r.completed_at) if r.completed_at else None,
-        "created_at": str(r.created_at) if r.created_at else None,
     }
 
 

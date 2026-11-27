@@ -31,7 +31,6 @@ ZAP_SESSION_DIR = config.ZAP_SESSION_DIR
 
 # Rutas estándar de tu proyecto
 REPORTS_DIR = config.report_dir("zap") # Carpeta para los JSON de ZAP
-TARGETS_FILE = config.TARGETS_FILE
 DATABASE_URL = config.require("DATABASE_URL", config.DATABASE_URL)
 
 os.makedirs(REPORTS_DIR, exist_ok=True)
@@ -259,7 +258,7 @@ def _extract_and_save_alerts(target_url, target_name):
 
 
 def run_zap_engine(target_url, exclude_media=True):
-    target_name = get_target_name_from_db(target_url).lower().replace(" ", "_")
+    target_name = config.safe_report_name(get_target_name_from_db(target_url))
     print(f"\n🚀 MOTOR OWASP ZAP: {target_url} ({target_name})")
 
     try:
