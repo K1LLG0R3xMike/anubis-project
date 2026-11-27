@@ -7,6 +7,25 @@ y **Autenticación**). El plan completo por fases está en `Plan_Desarrollo_Anub
 
 ## [Fase 3 — en curso] — 2026-11-27
 
+### Cuarta tanda — hallazgos de las pruebas en local
+
+**Arreglado**
+- Los workers lanzaban los scripts de escaneo con `python3` del sistema (sin las
+  dependencias del venv) → todo escaneo fallaba al instante con `exit_code=1`.
+  Ahora usan `sys.executable` (el intérprete del propio worker). `.gitignore`
+  pasa a `celerybeat-schedule*` (ignora los sidecars `-shm`/`-wal`).
+- Portabilidad de ZAP: en Arch/CachyOS el wrapper `/usr/bin/zaproxy` no reenvía
+  los argumentos, así que el daemon nunca arrancaba. `ZAP_PATH` es ahora
+  configurable por `.env` y debe apuntar al `zap.sh` real.
+
+**Optimización de arranque de ZAP** (último pendiente de la Fase 3, en ambos
+`owasp.py`): tope de heap de la JVM `-Xmx` configurable (`ZAP_MAX_HEAP`, default
+1024m; ZAP tomaba ~25% de la RAM), `-silent` (sin llamadas a internet al
+arrancar), Firefox headless para ajax spider / regla DOM XSS, y
+`database.recoverylog=false`. Verificado en local: arranca en ~15s, respeta el
+tope de heap (RSS idle ~519 MB) y el modo silent/headless queda activo. El worker
+`heavy` se recomienda a `--concurrency=1` para no solapar ZAP y nikto.
+
 ### Tercera tanda — refactor: fuera el DAG + fuente única de targets
 
 **Eliminado — subsistema DAG de Attack**
