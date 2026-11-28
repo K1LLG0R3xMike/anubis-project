@@ -215,7 +215,12 @@ def _call_claude(prompt: str) -> str:
 
 def _call_openai(prompt: str) -> str:
     from openai import OpenAI
-    client = OpenAI(api_key=OPENAI_KEY)
+    # base_url configurable: permite apuntar a cualquier endpoint compatible con
+    # OpenAI (Ollama, LM Studio, vLLM, un proxy...). Vacío = API oficial de OpenAI.
+    #   Ollama Cloud:  OPENAI_BASE_URL=https://ollama.com/v1
+    #   Ollama local:  OPENAI_BASE_URL=http://localhost:11434/v1  (api_key cualquiera)
+    base_url = os.getenv("OPENAI_BASE_URL") or None
+    client = OpenAI(api_key=OPENAI_KEY, base_url=base_url)
     response = client.chat.completions.create(
         model=os.getenv("OPENAI_MODEL", "gpt-4o"),
         messages=[{"role": "user", "content": prompt}],

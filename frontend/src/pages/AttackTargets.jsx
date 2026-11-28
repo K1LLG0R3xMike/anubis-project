@@ -167,6 +167,25 @@ export default function AttackTargets() {
     domain_pattern: '', valid_from: '', valid_until: '',
     authorized_by: 'admin', allowed_intrusiveness: 'active', notes: '',
   });
+  const [authWarn, setAuthWarn] = useState(false);   // modal: planear sin autorización
+
+  // ¿El target seleccionado está cubierto por una autorización vigente?
+  // (la compuerta real la impone el servidor; esto es solo para avisar en la UI)
+  const _authHost = (u) => {
+    try { return new URL(u.includes('://') ? u : `http://${u}`).hostname.toLowerCase(); }
+    catch { return (u || '').toLowerCase(); }
+  };
+  const _authMatch = (host, pat) => {
+    const p = (pat || '').toLowerCase().trim();
+    if (!p || !host) return false;
+    if (p === host) return true;
+    if (p.startsWith('*.')) { const b = p.slice(2); return host === b || host.endsWith('.' + b); }
+    return false;
+  };
+  const activeAuths = authorizations.filter(a => a.is_active);
+  const selectedHasAuth = selected
+    ? activeAuths.some(a => _authMatch(_authHost(selected.url), a.domain_pattern))
+    : false;
 
   // ── Fetch ─────────────────────────────────────────────────────────────────
   // Sin dependencia en `selected` — el intervalo se crea una sola vez.
@@ -254,8 +273,9 @@ export default function AttackTargets() {
     }
   };
 
-  const generateAiPlan = async () => {
+  const _runGeneratePlan = async () => {
     if (!selected) return;
+    setAuthWarn(false);
     setAiPlanLoading(true);
     setAiPlan(null);
     try {
@@ -266,6 +286,14 @@ export default function AttackTargets() {
     } finally {
       setAiPlanLoading(false);
     }
+  };
+
+  const generateAiPlan = () => {
+    if (!selected) return;
+    // Si el target no tiene autorización vigente, avisar antes de planear:
+    // podrás generar el plan, pero NO ejecutar vectores hasta registrarla.
+    if (!selectedHasAuth) { setAuthWarn(true); return; }
+    _runGeneratePlan();
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -383,15 +411,29 @@ export default function AttackTargets() {
                     <p className="text-[9px] font-bold uppercase tracking-[0.2em] mb-2"
                        style={{ color: 'rgba(255,255,255,0.25)' }}>autorizaciones</p>
 
-                    {/* Autorizaciones activas — la compuerta de scope del Vector Agent
-                        se impone en el servidor; esto es solo lectura informativa. */}
-                    {authorizations.filter(a => a.is_active).length === 0 ? (
-                      <p className="text-[9px]" style={{ color: 'rgba(255,255,255,0.25)' }}>
-                        Sin autorizaciones vigentes. Registra una antes de ejecutar un vector.
-                      </p>
+                    {/* Estado de autorización DE ESTE TARGET. La compuerta real la
+                        impone el servidor; esto avisa en la UI. */}
+                    {selectedHasAuth ? (
+                      <div className="flex items-center gap-2 rounded-lg px-3 py-1.5 mb-2"
+                           style={{ background: 'rgba(74,222,128,0.08)', border: '1px solid rgba(74,222,128,0.25)' }}>
+                        <span className="material-symbols-outlined" style={{ fontSize: 14, color: '#4ade80' }}>verified_user</span>
+                        <span className="text-[10px] font-bold" style={{ color: '#4ade80' }}>Target autorizado</span>
+                      </div>
                     ) : (
+                      <div className="flex items-center gap-2 rounded-lg px-3 py-1.5 mb-2"
+                           style={{ background: 'rgba(255,49,49,0.1)', border: '1px solid rgba(255,49,49,0.4)',
+                                    animation: 'pulse-red 1.6s infinite' }}>
+                        <span className="material-symbols-outlined" style={{ fontSize: 14, color: R.primary }}>gpp_maybe</span>
+                        <span className="text-[10px] font-bold" style={{ color: R.primary }}>
+                          Sin autorización para este target — no podrás ejecutar vectores
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Autorizaciones vigentes (lista) */}
+                    {activeAuths.length > 0 && (
                       <div className="space-y-1">
-                        {authorizations.filter(a => a.is_active).map(a => (
+                        {activeAuths.map(a => (
                           <div key={a.id} className="flex items-center gap-2 text-[9px] font-mono"
                                style={{ color: 'rgba(255,255,255,0.5)' }}>
                             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: '#4ade80' }} />
@@ -404,13 +446,24 @@ export default function AttackTargets() {
                       </div>
                     )}
 
-                    {/* Register auth shortcut */}
+                    {/* Registrar autorización — llamativo y parpadeante si falta */}
                     <div className="mt-2">
-                      <button onClick={() => setShowAuthForm(f => !f)}
-                        className="text-[9px] font-bold transition-all hover:text-white"
-                        style={{ color: 'rgba(255,255,255,0.25)' }}>
-                        {showAuthForm ? '✕ cancelar' : '+ registrar autorización'}
-                      </button>
+                      {showAuthForm ? (
+                        <button onClick={() => setShowAuthForm(false)}
+                          className="text-[10px] font-bold transition-all hover:text-white"
+                          style={{ color: 'rgba(255,255,255,0.4)' }}>
+                          ✕ cancelar
+                        </button>
+                      ) : (
+                        <button onClick={() => setShowAuthForm(true)}
+                          className="w-full py-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all hover:brightness-110"
+                          style={ selectedHasAuth
+                            ? { background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.6)' }
+                            : { background: R.primary, color: '#fff', boxShadow: `0 0 14px ${R.primary}70`, animation: 'pulse-red 1.6s infinite' } }>
+                          <span className="material-symbols-outlined text-[14px]">add_moderator</span>
+                          Registrar autorización
+                        </button>
+                      )}
 
                       {showAuthForm && (
                         <form className="mt-2 rounded-xl p-3 space-y-1.5"
@@ -946,6 +999,48 @@ export default function AttackTargets() {
                   );
                 })()}
 
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Aviso: planear sin autorización */}
+      {authWarn && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
+             style={{ background: 'rgba(0,0,0,0.8)' }}
+             onClick={e => { if (e.target === e.currentTarget) setAuthWarn(false); }}>
+          <div className="w-full max-w-md rounded-2xl overflow-hidden"
+               style={{ background: '#1a0505', border: `1px solid ${R.primaryBorder}` }}>
+            <div className="px-6 py-4 flex items-center gap-3"
+                 style={{ background: 'rgba(255,49,49,0.12)', borderBottom: `1px solid ${R.primaryBorder}` }}>
+              <span className="material-symbols-outlined" style={{ color: R.primary, fontSize: 22 }}>gpp_maybe</span>
+              <h3 className="text-base font-black text-white">Target sin autorización</h3>
+            </div>
+            <div className="px-6 py-5 space-y-3">
+              <p className="text-xs leading-relaxed" style={{ color: 'rgba(255,255,255,0.7)' }}>
+                <span className="font-bold text-white">{selected?.name}</span> ({_authHost(selected?.url || '')}) no
+                tiene una autorización vigente. Puedes generar el plan con IA, pero el servidor
+                <span className="font-bold text-white"> bloqueará la ejecución</span> de cualquier vector
+                hasta que registres una autorización para este target.
+              </p>
+              <p className="text-[10px] leading-relaxed" style={{ color: 'rgba(255,255,255,0.4)' }}>
+                Pentesting solo contra objetivos propios o autorizados por escrito.
+              </p>
+              <div className="flex gap-2 pt-2">
+                <button
+                  onClick={() => { setAuthWarn(false); setShowAuthForm(true); }}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all hover:brightness-110"
+                  style={{ background: R.primary, color: '#fff', boxShadow: `0 0 14px ${R.primary}60` }}>
+                  <span className="material-symbols-outlined text-[15px]">add_moderator</span>
+                  Registrar autorización
+                </button>
+                <button
+                  onClick={_runGeneratePlan}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-bold transition-all hover:text-white"
+                  style={{ border: '1px solid rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.5)' }}>
+                  Planear de todos modos
+                </button>
               </div>
             </div>
           </div>
