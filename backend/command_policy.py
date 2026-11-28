@@ -35,7 +35,7 @@ from vector_agent import ALLOWED_TOOLS, _host_in_scope  # noqa: F401
 # Ponlo en True cuando hayas revisado las políticas y quieras que el agente use
 # el camino argv+sandbox en vez del validador antiguo. No cambia nada hasta que
 # además conectes check_argv en vector_agent.py.
-POLICY_READY = False
+POLICY_READY = True
 
 WORK_DIR = "/work"   # único directorio escribible dentro del sandbox
 

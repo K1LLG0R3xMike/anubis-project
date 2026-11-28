@@ -3,6 +3,7 @@ Vector Agent — Anubis Attack AI
 Loop agente que ejecuta vectores de pentest usando herramientas de Kali Linux.
 """
 import os
+import sys
 import json
 import re
 import shlex
@@ -415,6 +416,66 @@ def execute_shell_command(cmd: str, timeout: int = 60) -> str:
         return f'[ERROR] {e}'
 
 
+# ── Fase 2: ejecución validada y aislada (cuando command_policy.POLICY_READY) ──
+
+_OPERATOR_TOKENS = {'|', '||', '&', '&&', ';', ';;', '>', '>>', '<', '<<', '`'}
+
+
+def _parse_to_argv(cmd: str):
+    """Parsea el comando de la IA a argv para el sandbox. Un comando = UNA
+    herramienta: se rechazan pipes, redirecciones, encadenado y sustituciones.
+    La ejecución NO usa shell, así que los operadores no se interpretarían; aun
+    así se rechazan explícitamente para dar un error claro. Devuelve (argv, None)
+    o (None, motivo)."""
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as e:
+        return None, f"comando mal formado: {e}"
+    if not argv:
+        return None, "comando vacío"
+    for tok in argv:
+        if tok in _OPERATOR_TOKENS:
+            return None, f"operador de shell no permitido ({tok}); un comando = una herramienta"
+        if '$(' in tok or '${' in tok or '`' in tok:
+            return None, "sustitución de comandos/variables ($(), ``, ${}) no permitida"
+    return argv, None
+
+
+def _run_in_sandbox(argv, run_id, timeout: int) -> dict:
+    """Ejecuta argv dentro del sandbox, bajando al usuario anubis-agent vía sudo
+    (lo permite /etc/sudoers.d/anubis-agent). sandbox_exec.py monta bubblewrap e
+    imprime un JSON {exit_code, stdout, stderr, timed_out, duration_s}."""
+    agent_user = os.getenv("ANUBIS_AGENT_USER", "anubis-agent")
+    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_exec.py")
+    full = ["sudo", "-u", agent_user, sys.executable, runner,
+            "--run-id", str(run_id), "--timeout", str(timeout), "--"] + argv
+    try:
+        proc = subprocess.run(full, capture_output=True, text=True, timeout=timeout + 20)
+    except subprocess.TimeoutExpired:
+        return {"exit_code": 124, "stdout": "", "stderr": "", "timed_out": True, "duration_s": timeout}
+    except Exception as e:
+        return {"exit_code": None, "stdout": "", "stderr": f"no se pudo lanzar el sandbox: {e}", "timed_out": False}
+    try:
+        return json.loads(proc.stdout)
+    except (ValueError, json.JSONDecodeError):
+        return {"exit_code": proc.returncode, "stdout": proc.stdout or "",
+                "stderr": proc.stderr or "sandbox_exec no devolvió JSON válido", "timed_out": False}
+
+
+def _format_sandbox_output(sb: dict) -> str:
+    """Convierte el JSON del sandbox en el texto que ve el agente (stdout+stderr
+    truncado), igual que execute_shell_command."""
+    out = sb.get("stdout") or ""
+    if sb.get("timed_out"):
+        out += "\n[TIMEOUT] El comando excedió el límite de tiempo"
+    err = sb.get("stderr") or ""
+    if err:
+        out += "\n[STDERR]\n" + err
+    if len(out) > MAX_OUTPUT_CHARS:
+        out = out[:MAX_OUTPUT_CHARS] + f"\n[...truncado — {len(out)} chars totales]"
+    return out or "(sin output)"
+
+
 def _truncate(s: str, n: int) -> str:
     """Limita texto de entrada no confiable (formulario) antes de interpolarlo en el prompt."""
     s = s or ''
@@ -459,6 +520,7 @@ def run_vector_agent(run_id: int, target_url: str, target_name: str,
     is_quick = (mode == 'quick')
     max_iter = QUICK_MAX_ITER if is_quick else FULL_MAX_ITER
     cmd_timeout = QUICK_CMD_TIMEOUT if is_quick else FULL_CMD_TIMEOUT
+    target_host = urlparse(target_url).hostname or target_url   # para check_argv (scope)
     mode_prompt = (QUICK_MODE_PROMPT if is_quick else FULL_MODE_PROMPT).format(max_iter=max_iter)
     full_system = SYSTEM_PROMPT_BASE + mode_prompt
 
@@ -584,26 +646,57 @@ Inicia el análisis. Responde en JSON estricto."""
             })
             continue
 
-        safe, reason = validate_command(cmd, target_url)
-        if not safe:
-            publish_fn(f"[BLOCKED] Comando rechazado: {reason}")
-            _audit(iteration=iterations, command=cmd, decision='blocked',
-                   reason=reason, exit_code=None, output_excerpt=None)
-            history.append({
-                'iter': iterations,
-                'reasoning': reasoning,
-                'tool': step.get('herramienta', '?'),
-                'cmd': cmd,
-                'output': f'[SEGURIDAD] Rechazado: {reason}. Propón un comando alternativo dentro de las reglas.',
-            })
-            continue
-
-        risk = step.get('riesgo_comando', 'medio').upper()
-        publish_fn(f"[CMD:{risk}] $ {cmd}")
-
-        output = execute_shell_command(cmd, timeout=cmd_timeout)
-        _audit(iteration=iterations, command=cmd, decision='allowed',
-               reason=None, exit_code=None, output_excerpt=output[:500])
+        # command_policy importa vector_agent → import perezoso para evitar ciclo.
+        import command_policy
+        if command_policy.POLICY_READY:
+            # ── Fase 2: argv + allowlist + ejecución AISLADA en bubblewrap ──────
+            argv, perr = _parse_to_argv(cmd)
+            if argv is None:
+                publish_fn(f"[BLOCKED] {perr}")
+                _audit(iteration=iterations, command=cmd, decision='blocked',
+                       reason=perr, exit_code=None, output_excerpt=None)
+                history.append({
+                    'iter': iterations, 'reasoning': reasoning,
+                    'tool': step.get('herramienta', '?'), 'cmd': cmd,
+                    'output': f'[SEGURIDAD] Rechazado: {perr}. Un comando = una herramienta, sin pipes ni redirecciones.',
+                })
+                continue
+            ok, reason = command_policy.check_argv(argv, target_host)
+            if not ok:
+                publish_fn(f"[BLOCKED] Rechazado por la allowlist: {reason}")
+                _audit(iteration=iterations, command=cmd, decision='blocked',
+                       reason=reason, exit_code=None, output_excerpt=None)
+                history.append({
+                    'iter': iterations, 'reasoning': reasoning,
+                    'tool': step.get('herramienta', '?'), 'cmd': cmd,
+                    'output': f'[SEGURIDAD] Rechazado por la allowlist: {reason}. Propón otro comando dentro de las reglas.',
+                })
+                continue
+            risk = step.get('riesgo_comando', 'medio').upper()
+            publish_fn(f"[CMD:{risk}] (sandbox) $ {cmd}")
+            sb = _run_in_sandbox(argv, run_id, cmd_timeout)
+            output = _format_sandbox_output(sb)
+            _audit(iteration=iterations, command=cmd, decision='allowed',
+                   reason=None, exit_code=sb.get('exit_code'), output_excerpt=output[:500])
+        else:
+            # ── Legacy (POLICY_READY=False): validador de string + shell, SIN
+            #    aislamiento. Solo desarrollo; no usar contra targets reales. ──
+            safe, reason = validate_command(cmd, target_url)
+            if not safe:
+                publish_fn(f"[BLOCKED] Comando rechazado: {reason}")
+                _audit(iteration=iterations, command=cmd, decision='blocked',
+                       reason=reason, exit_code=None, output_excerpt=None)
+                history.append({
+                    'iter': iterations, 'reasoning': reasoning,
+                    'tool': step.get('herramienta', '?'), 'cmd': cmd,
+                    'output': f'[SEGURIDAD] Rechazado: {reason}. Propón un comando alternativo dentro de las reglas.',
+                })
+                continue
+            risk = step.get('riesgo_comando', 'medio').upper()
+            publish_fn(f"[CMD:{risk}] $ {cmd}")
+            output = execute_shell_command(cmd, timeout=cmd_timeout)
+            _audit(iteration=iterations, command=cmd, decision='allowed',
+                   reason=None, exit_code=None, output_excerpt=output[:500])
 
         for line in output.split('\n')[:25]:
             if line.strip():
