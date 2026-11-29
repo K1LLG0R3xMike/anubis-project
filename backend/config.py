@@ -123,6 +123,14 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 # ─── OWASP ZAP ────────────────────────────────────────────────────────────────
 # owasp.py arranca el daemon con esta key (-config api.key=...) y la usa en
 # cada llamada; cualquier valor aleatorio sirve mientras sea el mismo.
+# ─── Sandbox del Vector Agent (Fase 2) ────────────────────────────────────────
+# El runner se COPIA fuera del home del operador (que suele ser 700 y el usuario
+# anubis-agent no puede atravesar) a una ruta de sistema legible por todos, y se
+# ejecuta con el python del sistema (sandbox_exec.py es solo stdlib). Así el
+# usuario del sandbox nunca necesita entrar al home ni al venv del proyecto.
+SANDBOX_RUNNER = os.getenv("ANUBIS_SANDBOX_RUNNER", "/usr/local/lib/anubis-agent/sandbox_exec.py")
+SANDBOX_PYTHON = os.getenv("ANUBIS_SANDBOX_PYTHON", "/usr/bin/python3")
+
 ZAP_API_KEY = os.getenv("ZAP_API_KEY", "")
 ZAP_SESSION_DIR = _path("ZAP_SESSION_DIR", "~/.ZAP/session")
 # Launcher de ZAP. En Arch/CachyOS el wrapper /usr/bin/zaproxy NO reenvía los

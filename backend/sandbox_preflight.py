@@ -23,8 +23,11 @@ import config
 
 AGENT_USER = os.getenv("ANUBIS_AGENT_USER", "anubis-agent")
 SANDBOX_MODE = os.getenv("ANUBIS_SANDBOX_MODE", "required").lower()
-RUNNER = os.path.join(config.BACKEND_DIR, "sandbox_exec.py")
-VENV_PYTHON = os.path.join(config.BACKEND_DIR, "venv", "bin", "python3")
+# Runner INSTALADO (copiado fuera del home por setup_agent_sandbox.sh) e
+# intérprete del sistema con que se ejecuta — deben coincidir con lo que usa
+# vector_agent._run_in_sandbox y con la regla sudoers.
+RUNNER = config.SANDBOX_RUNNER
+SANDBOX_PY = config.SANDBOX_PYTHON
 NFT_TABLE = "anubis_agent"
 
 
