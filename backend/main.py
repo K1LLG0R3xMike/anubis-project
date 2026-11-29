@@ -663,7 +663,7 @@ def restart_celery_workers():
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={env['XDG_RUNTIME_DIR']}/bus")
 
-    services = ["anubis-celery", "anubis-celery-heavy", "anubis-celery-attack"]
+    services = ["anubis-celery", "anubis-celery-heavy"]
     results = {}
     for svc in services:
         try:
