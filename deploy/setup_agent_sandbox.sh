@@ -42,6 +42,7 @@ RUNNER="${PROJECT_DIR}/backend/sandbox_exec.py"
 VENV_PYTHON="${PROJECT_DIR}/backend/venv/bin/python3"
 SUDOERS_FILE="/etc/sudoers.d/anubis-agent"
 NFT_TABLE="anubis_agent"
+NFT_BIN="$(command -v nft || echo /usr/bin/nft)"
 NFT_CONF="/etc/nftables.d/anubis-agent.nft"
 
 # Puertos de los servicios internos de Anubis que el agente nunca debe tocar.
@@ -167,6 +168,9 @@ do_install() {
 # Permite a ${BACKEND_USER} ejecutar el runner del sandbox como ${AGENT_USER}.
 Defaults!${VENV_PYTHON} env_keep += "ANUBIS_* VECTOR_* TARGET_*"
 ${BACKEND_USER} ALL=(${AGENT_USER}) NOPASSWD: ${VENV_PYTHON} ${RUNNER} *
+# Lectura acotada (solo esta tabla) para que el preflight del backend, que corre
+# como usuario no-root, pueda comprobar que el aislamiento de red está cargado.
+${BACKEND_USER} ALL=(root) NOPASSWD: ${NFT_BIN} list table inet ${NFT_TABLE}
 EOF
     chmod 0440 "${SUDOERS_FILE}"
     if visudo -cf "${SUDOERS_FILE}" >/dev/null; then
