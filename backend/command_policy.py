@@ -70,6 +70,14 @@ def _v_path_in_work(value, target_host):
     return True, ""
 
 
+def _v_out_or_stdout(value, target_host):
+    """Destino de salida/volcado seguro: '-' (stdout), /dev/null (descartar) o una
+    ruta dentro de /work. Para flags de inspección como -o, -D (dump de cabeceras)."""
+    if value in ("-", "/dev/null"):
+        return True, ""
+    return _v_path_in_work(value, target_host)
+
+
 def _v_url_in_scope(value, target_host):
     """Solo http/https y host dentro del target autorizado."""
     parsed = urlparse(value if "://" in value else "//" + value, scheme="http")
@@ -155,7 +163,11 @@ TOOL_POLICY = {
             "-m": _v_int(300), "--max-time": _v_int(300),
             "--connect-timeout": _v_int(60),
             "--url": _v_url_in_scope,
-            "-o": _v_path_in_work, "--output": _v_path_in_work,
+            "-o": _v_out_or_stdout, "--output": _v_out_or_stdout,
+            # Inspección segura (recon de cabeceras/estado): volcar cabeceras a
+            # stdout / -/dev/null / work y formato de salida (%{http_code}, etc.).
+            "-D": _v_out_or_stdout, "--dump-header": _v_out_or_stdout,
+            "-w": _v_any, "--write-out": _v_any,
             "--range": _v_any, "-r": _v_any,
         },
         "positional": _v_url_in_scope,

@@ -442,24 +442,29 @@ def _parse_to_argv(cmd: str):
 
 
 def _run_in_sandbox(argv, run_id, timeout: int) -> dict:
-    """Ejecuta argv dentro del sandbox, bajando al usuario anubis-agent vía sudo
-    (lo permite /etc/sudoers.d/anubis-agent). sandbox_exec.py monta bubblewrap e
-    imprime un JSON {exit_code, stdout, stderr, timed_out, duration_s}."""
+    """Ejecuta argv dentro del sandbox: sudo -> anubis-agent -> sandbox_exec.py,
+    con el python del sistema y el runner instalado FUERA del home (config).
+    sandbox_exec.py imprime un JSON {exit_code, stdout, stderr, timed_out, ...}.
+
+    Si el runner no llega a correr (sudo/permisos/sandbox sin montar → sin JSON),
+    devuelve {"sandbox_error": True, ...}: es un fallo de INFRAESTRUCTURA, no la
+    salida de un comando, y NO debe tratarse como tal (si no, el modelo podría
+    'concluir' sobre un comando que nunca se ejecutó)."""
+    import config
     agent_user = os.getenv("ANUBIS_AGENT_USER", "anubis-agent")
-    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_exec.py")
-    full = ["sudo", "-u", agent_user, sys.executable, runner,
+    full = ["sudo", "-u", agent_user, config.SANDBOX_PYTHON, config.SANDBOX_RUNNER,
             "--run-id", str(run_id), "--timeout", str(timeout), "--"] + argv
     try:
         proc = subprocess.run(full, capture_output=True, text=True, timeout=timeout + 20)
     except subprocess.TimeoutExpired:
         return {"exit_code": 124, "stdout": "", "stderr": "", "timed_out": True, "duration_s": timeout}
     except Exception as e:
-        return {"exit_code": None, "stdout": "", "stderr": f"no se pudo lanzar el sandbox: {e}", "timed_out": False}
+        return {"sandbox_error": True, "stderr": f"no se pudo lanzar el sandbox: {e}"}
     try:
         return json.loads(proc.stdout)
     except (ValueError, json.JSONDecodeError):
-        return {"exit_code": proc.returncode, "stdout": proc.stdout or "",
-                "stderr": proc.stderr or "sandbox_exec no devolvió JSON válido", "timed_out": False}
+        return {"sandbox_error": True,
+                "stderr": (proc.stderr or proc.stdout or "sandbox_exec no devolvió JSON").strip()}
 
 
 def _format_sandbox_output(sb: dict) -> str:
@@ -565,6 +570,8 @@ Inicia el análisis. Responde en JSON estricto."""
     publish_fn(f"[LÍMITE] {max_iter} iteraciones | {cmd_timeout}s por comando")
 
     aborted = False
+    sandbox_failed = None
+    commands_executed = 0   # comandos que REALMENTE corrieron (no intentos rechazados)
     while iterations < max_iter:
         if abort_check is not None and abort_check():
             aborted = True
@@ -624,6 +631,21 @@ Inicia el análisis. Responde en JSON estricto."""
                 })
                 continue
 
+            # Guard: no se puede concluir "inconcluso" sin haber EJECUTADO al menos
+            # un comando. Modelos flojos tienden a rendirse en el turno 1 sin probar
+            # nada; se les exige intentar al menos un comando real antes de concluir.
+            if candidate.get('estado') == 'inconcluso' and commands_executed == 0:
+                publish_fn("[WARN] La IA intentó concluir 'inconcluso' sin ejecutar ningún comando — se le exige intentar al menos uno")
+                history.append({
+                    'iter': iterations, 'reasoning': reasoning,
+                    'tool': step.get('herramienta', '?'),
+                    'cmd': '(sin comando — conclusión prematura)',
+                    'output': '[SISTEMA] No puedes concluir "inconcluso" sin haber EJECUTADO al menos un comando. '
+                              'Usa accion="ejecutar_comando" con un comando concreto para PROBAR el vector '
+                              '(p.ej. un curl con las cabeceras relevantes). Solo tras ver su salida real puedes concluir.',
+                })
+                continue
+
             final_result = candidate
             estado = final_result.get('estado', 'inconcluso')
             icons = {'explotable': '⚠ EXPLOTABLE', 'no_explotable': '✓ NO EXPLOTABLE', 'inconcluso': '? INCONCLUSO'}
@@ -675,6 +697,16 @@ Inicia el análisis. Responde en JSON estricto."""
             risk = step.get('riesgo_comando', 'medio').upper()
             publish_fn(f"[CMD:{risk}] (sandbox) $ {cmd}")
             sb = _run_in_sandbox(argv, run_id, cmd_timeout)
+            if sb.get('sandbox_error'):
+                # El comando NO llegó a ejecutarse (fallo de sandbox/infra). No se
+                # le pasa al modelo como "salida" — se ABORTA el run con un error
+                # claro, para no inducir conclusiones alucinadas sobre un comando
+                # que nunca corrió.
+                sandbox_failed = sb.get('stderr', 'fallo del sandbox')
+                publish_fn(f"[SANDBOX_ERROR] El sandbox no pudo ejecutar el comando: {sandbox_failed}")
+                _audit(iteration=iterations, command=cmd, decision='error',
+                       reason=str(sandbox_failed)[:300], exit_code=None, output_excerpt=None)
+                break
             output = _format_sandbox_output(sb)
             _audit(iteration=iterations, command=cmd, decision='allowed',
                    reason=None, exit_code=sb.get('exit_code'), output_excerpt=output[:500])
@@ -698,6 +730,8 @@ Inicia el análisis. Responde en JSON estricto."""
             _audit(iteration=iterations, command=cmd, decision='allowed',
                    reason=None, exit_code=None, output_excerpt=output[:500])
 
+        commands_executed += 1   # llegó aquí = el comando corrió de verdad
+
         for line in output.split('\n')[:25]:
             if line.strip():
                 publish_fn(f"  {line}")
@@ -710,7 +744,20 @@ Inicia el análisis. Responde en JSON estricto."""
             'output': output,
         })
 
-    if aborted:
+    if sandbox_failed:
+        # El run se cortó porque el sandbox no pudo ejecutar. El resultado NO es
+        # una conclusión de seguridad — es un error de entorno. Nunca "explotable".
+        final_result = {
+            'estado': 'inconcluso',
+            'resumen': 'Run interrumpido: el sandbox no pudo ejecutar los comandos '
+                       '(ningún comando llegó a correr). No es una conclusión de seguridad.',
+            'evidencia_tecnica': f'[SANDBOX_ERROR] {sandbox_failed}',
+            'impacto_negocio': 'No determinado — el entorno de ejecución falló.',
+            'comando_clave': '',
+            'recomendacion_mitigacion': 'Revisar el montaje del sandbox '
+                                        '(sudo ./deploy/setup_agent_sandbox.sh --check) y relanzar.',
+        }
+    elif aborted:
         last_cmd = history[-1]['cmd'] if history else ''
         final_result = final_result or {
             'estado': 'inconcluso',
