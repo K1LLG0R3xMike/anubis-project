@@ -1644,6 +1644,7 @@ def get_vector_run(run_id: int, db: Session = Depends(database.get_db)):
         'status':            run.status,
         'mode':              run.mode,
         'estado':            run.estado,
+        'prioridad':         _vector_prioridad(run.vector_json),
         'resumen':           run.resumen,
         'evidencia_tecnica': run.evidencia_tecnica,
         'impacto_negocio':   run.impacto_negocio,
@@ -1668,6 +1669,20 @@ def abort_vector_run(run_id: int, request: Request, db: Session = Depends(databa
     run.abort_requested = True
     db.commit()
     return {"ok": True, "detail": "Abort solicitado; el agente se detendrá en la próxima iteración"}
+
+
+def _vector_prioridad(vector_json: Optional[str]) -> Optional[str]:
+    """Extrae la prioridad (critica|alta|media|baja) del vector guardado.
+    La severidad del vector-run vive en el vector del plan IA (vector_json),
+    no en una columna propia; se parsea en lectura para no requerir migración."""
+    if not vector_json:
+        return None
+    try:
+        v = json.loads(vector_json)
+        p = (v.get('prioridad') or '').strip().lower()
+        return p or None
+    except (ValueError, TypeError):
+        return None
 
 
 @app.get("/attack/vector-runs")
@@ -1699,6 +1714,7 @@ def list_vector_runs(estado: Optional[str] = None, target_id: Optional[int] = No
             'target_url':        t.url if t else None,
             'vector_name':       r.vector_name,
             'vector_titulo':     r.vector_titulo,
+            'prioridad':         _vector_prioridad(r.vector_json),
             'mode':              r.mode,
             'estado':            r.estado,
             'resumen':           r.resumen,

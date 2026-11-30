@@ -442,21 +442,20 @@ def validate_command(cmd: str, target_url: str) -> tuple:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# INTEGRACIÓN FASE 2 (pendiente — la completas tú tras rellenar command_policy.py)
+# INTEGRACIÓN FASE 2 — HECHA (command_policy.POLICY_READY = True)
 #
-# Hoy execute_shell_command usa shell=True sin aislamiento. El objetivo es:
-#   1. Parsear el comando de la IA a argv (shlex.split, rechazando si trae
-#      operadores de shell: un comando = una herramienta).
-#   2. Validarlo con command_policy.check_argv(argv, target_host).
-#   3. Ejecutarlo con el sandbox, no con shell:
-#        sudo -u anubis-agent <venv>/python3 backend/sandbox_exec.py \
-#             --run-id <id> --timeout <t> -- <argv...>
-#      y parsear el JSON que imprime sandbox_exec (exit_code, stdout, ...).
-#   4. Registrar cada intento en agent_command_audit (permitido o rechazado).
+# El camino Fase-2 está activo en el lazo del agente (ver run más abajo):
+#   1. El comando de la IA se parsea a argv (shlex.split, rechazando operadores
+#      de shell: un comando = una herramienta).
+#   2. Se valida con command_policy.check_argv(argv, target_host).
+#   3. Se ejecuta aislado vía _run_in_sandbox() -> sudo -u anubis-agent
+#      <venv>/python3 backend/sandbox_exec.py --run-id <id> --timeout <t> -- <argv...>
+#      y se parsea el JSON que imprime (exit_code, stdout, stderr, timed_out, ...).
+#   4. Cada intento (permitido o rechazado) se registra en agent_command_audit.
 #
-# Mientras command_policy.POLICY_READY sea False, se sigue usando el camino
-# actual (validate_command + execute_shell_command) con sus huecos conocidos.
-# No actives el camino argv hasta que la política y sus tests estén completos.
+# execute_shell_command (shell=True, validate_command por string) queda SOLO como
+# fallback legacy para POLICY_READY=False, con sus huecos conocidos. En operación
+# normal POLICY_READY=True y ese camino no se usa.
 # ──────────────────────────────────────────────────────────────────────────────
 
 def execute_shell_command(cmd: str, timeout: int = 60) -> str:

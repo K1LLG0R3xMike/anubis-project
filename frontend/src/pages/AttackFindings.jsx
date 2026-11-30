@@ -25,6 +25,24 @@ function ModeBadge({ mode }) {
   );
 }
 
+// Severidad del vector (prioridad del plan IA: critica|alta|media|baja)
+const PRIO = {
+  critica: { label: 'CRÍTICA', color: '#FF3131' },
+  alta:    { label: 'ALTA',    color: '#e65100' },
+  media:   { label: 'MEDIA',   color: '#ff9800' },
+  baja:    { label: 'BAJA',    color: 'rgba(255,255,255,0.5)' },
+};
+function SevBadge({ prioridad }) {
+  const p = PRIO[(prioridad || '').toLowerCase()];
+  if (!p) return null;
+  return (
+    <span className="font-mono text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded"
+      style={{ color: p.color, background: `${p.color}20`, border: `1px solid ${p.color}55` }}>
+      {p.label}
+    </span>
+  );
+}
+
 function fmtDate(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -167,6 +185,7 @@ export default function AttackFindings() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
+                          <SevBadge prioridad={run.prioridad} />
                           <p className="font-black text-white text-sm">{run.vector_titulo || run.vector_name}</p>
                           <ModeBadge mode={run.mode} />
                         </div>
