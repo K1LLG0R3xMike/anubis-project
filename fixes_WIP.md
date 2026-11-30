@@ -48,10 +48,13 @@
      mapa de nodos ahora refleja targets + explotaciones. (AttackDashboard.jsx y AttackTargets.jsx
      siguen existiendo, en pages/.)
 
-  5. [ABIERTO] Fuga de polling en AttackTargets.jsx (launchVectorRun, ~línea 148): el setInterval del
-     estado del vector-run se guarda en variable local, no en un ref. Si el componente se desmonta
-     durante la fase 'running', el intervalo no se limpia (el cierre del modal sí está guardado). Sigue
-     pendiente de pasar a un ref con cleanup en useEffect.
+  5. [FIXED 2026-11-30] Fuga de polling en AttackTargets.jsx (launchVectorRun). El setInterval del
+     estado del vector-run vivía en variable local: si el componente se desmontaba durante 'running'
+     (o se lanzaba otro run antes de terminar el anterior), el intervalo quedaba huérfano sondeando la
+     API cada 2.5s para siempre, además de hacer setState sobre un componente desmontado.
+     → Fix: el id del intervalo pasa a un useRef (vectorPollRef) + helper stopVectorPoll(). Se limpia
+       en tres sitios: al completar/fallar el run, al lanzar un run nuevo, y en el cleanup de un
+       useEffect de desmontaje. Mismo patrón que el sondeo de fetchTargets. eslint 0 errores, build OK.
 
   6. [OBSOLETO 2026-11-30] SSRF en header_exploits.py — el archivo ya no existe (era un
      attack_script del DAG eliminado). El guard anti-SSRF vive ahora en _validate_scan_target
