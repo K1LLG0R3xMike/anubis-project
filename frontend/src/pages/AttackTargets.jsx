@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import axios from 'axios';
 import LiveTerminal from '../components/LiveTerminal';
@@ -132,8 +132,18 @@ export default function AttackTargets() {
   const [vectorRunResult, setVectorRunResult] = useState(null);
 
 
+  // Ref al intervalo de sondeo del vector-run, para poder limpiarlo tanto al
+  // lanzar otro run como al desmontar el componente (evita fuga del setInterval).
+  const vectorPollRef = useRef(null);
+  const stopVectorPoll = useCallback(() => {
+    if (vectorPollRef.current) { clearInterval(vectorPollRef.current); vectorPollRef.current = null; }
+  }, []);
+  // Limpieza al desmontar: si el run sigue en 'running', el intervalo moriría huérfano.
+  useEffect(() => stopVectorPoll, [stopVectorPoll]);
+
   const launchVectorRun = useCallback(async (mode) => {
     if (!selected || !vectorModal) return;
+    stopVectorPoll();  // por si un run anterior seguía sondeando
     setVectorRunPhase('running');
     setVectorRunId(null);
     setVectorRunResult(null);
@@ -147,11 +157,11 @@ export default function AttackTargets() {
       const runId = res.data.run_id;
       setVectorRunId(runId);
       // Poll until completed
-      const poll = setInterval(async () => {
+      vectorPollRef.current = setInterval(async () => {
         try {
           const r = await axios.get(`${BASE}/attack/vector-run/${runId}`);
           if (r.data.status === 'completed' || r.data.status === 'failed') {
-            clearInterval(poll);
+            stopVectorPoll();
             setVectorRunResult(r.data);
             setVectorRunPhase('done');
           }
@@ -160,7 +170,7 @@ export default function AttackTargets() {
     } catch {
       setVectorRunPhase('idle');
     }
-  }, [selected, vectorModal, vectorInstructions]);
+  }, [selected, vectorModal, vectorInstructions, stopVectorPoll]);
 
   // ── Autorizaciones ──────────────────────────────────────────────────────────
   const [authorizations, setAuthorizations] = useState([]);
