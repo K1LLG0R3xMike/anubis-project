@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 
 import { API_BASE as BASE } from '../api';
@@ -11,93 +11,88 @@ const R = {
   bg: '#0a0505',
 };
 
-const SEV_COLOR = {
-  critical: '#FF3131',
-  high:     '#e65100',
-  medium:   '#ff9800',
-  low:      'rgba(255,255,255,0.5)',
-  info:     'rgba(255,255,255,0.2)',
+// Verdicto del agente
+const ESTADO = {
+  explotable:    { label: 'EXPLOTABLE',    color: '#FF3131', icon: '⚠' },
+  no_explotable: { label: 'NO EXPLOTABLE', color: '#4ade80', icon: '✓' },
+  inconcluso:    { label: 'INCONCLUSO',    color: '#fb923c', icon: '?' },
+};
+// Severidad = prioridad del vector (plan IA)
+const PRIO = {
+  critica: { label: 'CRÍTICA', color: '#FF3131' },
+  alta:    { label: 'ALTA',    color: '#e65100' },
+  media:   { label: 'MEDIA',   color: '#ff9800' },
+  baja:    { label: 'BAJA',    color: 'rgba(255,255,255,0.5)' },
 };
 
-const fmtDate = (d) =>
-  new Date(d + 'T00:00:00').toLocaleDateString('es-ES', {
-    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
-  });
+const dayKey = (iso) => (iso ? iso.substring(0, 10) : 'sin-fecha');
+const fmtDate = (key) =>
+  key === 'sin-fecha' ? 'Sin fecha'
+  : new Date(key + 'T00:00:00').toLocaleDateString('es-ES', {
+      weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+    });
+const fmtTime = (iso) =>
+  iso ? new Date(iso).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : '';
 
-function SevBadge({ sev }) {
-  const s = (sev || 'info').toLowerCase();
-  const c = SEV_COLOR[s] || SEV_COLOR.info;
+function EstadoBadge({ estado }) {
+  const e = ESTADO[estado] || ESTADO.inconcluso;
   return (
-    <span className="font-mono text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded"
-      style={{ color: c, background: `${c}20`, border: `1px solid ${c}50` }}>
-      {sev}
+    <span className="font-mono text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded inline-flex items-center gap-1"
+      style={{ color: e.color, background: `${e.color}1a`, border: `1px solid ${e.color}55` }}>
+      <span>{e.icon}</span>{e.label}
+    </span>
+  );
+}
+function SevBadge({ prioridad }) {
+  const p = PRIO[(prioridad || '').toLowerCase()];
+  if (!p) return null;
+  return (
+    <span className="font-mono text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded"
+      style={{ color: p.color, background: `${p.color}20`, border: `1px solid ${p.color}55` }}>
+      {p.label}
     </span>
   );
 }
 
 export default function AttackHistorical() {
-  const [sessions, setSessions]     = useState([]);
-  const [loading, setLoading]       = useState(true);
-  const [expanded, setExpanded]     = useState(null);
-  const [filterTarget, setFilter]   = useState('');
-  const [filterModule, setFModule]  = useState('');
-  const [cmpMode, setCmpMode]       = useState(false);
-  const [cmpTarget, setCmpTarget]   = useState('');
-  const [cmpModule, setCmpModule]   = useState('');
-  const [cmpDateOld, setDateOld]    = useState('');
-  const [cmpDateNew, setDateNew]    = useState('');
-  const [cmpResult, setCmpResult]   = useState(null);
-  const [cmpLoading, setCmpLoading] = useState(false);
+  const [runs, setRuns]           = useState([]);
+  const [loading, setLoading]     = useState(true);
+  const [expanded, setExpanded]   = useState(null);
+  const [filterTarget, setFilter] = useState('');
+  const [filterEstado, setEstado] = useState('');
 
   useEffect(() => {
-    axios.get(`${BASE}/findings/historical`)
-      .then(r => setSessions(r.data))
+    axios.get(`${BASE}/attack/vector-runs?nocache=${Date.now()}`)
+      .then(r => setRuns(r.data || []))
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
 
-  const allTargets = [...new Set(sessions.map(s => s.target_name))].sort();
-  const allModules = [...new Set(sessions.map(s => s.module))].sort();
-
-  const filtered = sessions.filter(s =>
-    (!filterTarget || s.target_name === filterTarget) &&
-    (!filterModule || s.module === filterModule)
+  const allTargets = useMemo(
+    () => [...new Set(runs.map(r => r.target_name).filter(Boolean))].sort(),
+    [runs]
   );
 
-  const byDate = filtered.reduce((acc, s) => {
-    (acc[s.date] = acc[s.date] || []).push(s);
+  const filtered = useMemo(() => runs.filter(r =>
+    (!filterTarget || r.target_name === filterTarget) &&
+    (!filterEstado || r.estado === filterEstado)
+  ), [runs, filterTarget, filterEstado]);
+
+  const byDate = useMemo(() => {
+    const acc = {};
+    filtered.forEach(r => {
+      const k = dayKey(r.completed_at || r.started_at);
+      (acc[k] = acc[k] || []).push(r);
+    });
     return acc;
-  }, {});
+  }, [filtered]);
   const sortedDates = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
-
-  const cmpDates = [...new Set(
-    sessions.filter(s => s.target_name === cmpTarget && s.module === cmpModule).map(s => s.date)
-  )].sort((a, b) => b.localeCompare(a));
-
-  const handleCompare = async () => {
-    if (!cmpTarget || !cmpModule || !cmpDateOld || !cmpDateNew) return;
-    const targetId = sessions.find(s => s.target_name === cmpTarget)?.target_id;
-    if (!targetId) return;
-    setCmpLoading(true);
-    setCmpResult(null);
-    try {
-      const r = await axios.get(`${BASE}/findings/compare`, {
-        params: { target_id: targetId, module: cmpModule, date_old: cmpDateOld, date_new: cmpDateNew },
-      });
-      setCmpResult(r.data);
-    } catch { setCmpResult({ error: true }); }
-    finally { setCmpLoading(false); }
-  };
 
   const selectStyle = {
     background: 'rgba(255,255,255,0.05)',
     border: `1px solid rgba(255,49,49,0.25)`,
-    color: 'white',
-    borderRadius: 8,
-    padding: '8px 12px',
-    fontSize: 12,
-    fontFamily: 'monospace',
-    outline: 'none',
+    color: 'white', borderRadius: 8, padding: '8px 12px',
+    fontSize: 12, fontFamily: 'monospace', outline: 'none',
   };
 
   return (
@@ -107,223 +102,172 @@ export default function AttackHistorical() {
       <div className="flex items-start justify-between mb-8">
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[0.25em] mb-1"
-             style={{ color: 'rgba(255,255,255,0.3)' }}>scan_history</p>
-          <h1 className="text-3xl font-black text-white">Histórico</h1>
+             style={{ color: 'rgba(255,255,255,0.3)' }}>pentest_history</p>
+          <h1 className="text-3xl font-black text-white">Histórico de Pruebas</h1>
           <p className="text-xs mt-1" style={{ color: 'rgba(255,255,255,0.35)' }}>
-            Timeline de escaneos y comparación entre ejecuciones
+            Timeline de vectores ejecutados por el agente IA y su veredicto
           </p>
         </div>
-        <button
-          onClick={() => { setCmpMode(m => !m); setCmpResult(null); }}
-          className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all"
-          style={{
-            background: cmpMode ? R.primary : R.primaryDim,
-            border: `1px solid ${R.primaryBorder}`,
-            color: 'white',
-          }}>
-          <span className="material-symbols-outlined" style={{ fontSize: 14 }}>compare_arrows</span>
-          {cmpMode ? 'Ver timeline' : 'Comparar'}
-        </button>
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg"
+             style={{ background: R.primaryDim, border: `1px solid ${R.primaryBorder}` }}>
+          <span className="font-mono text-[10px] font-bold" style={{ color: R.primary }}>
+            {runs.length} PRUEBA{runs.length !== 1 ? 'S' : ''}
+          </span>
+        </div>
       </div>
 
-      {/* COMPARISON MODE */}
-      {cmpMode && (
-        <div className="space-y-5">
-          <div className="rounded-xl p-6" style={{ background: R.card, border: `1px solid ${R.primaryBorder}` }}>
-            <p className="text-[10px] font-bold uppercase tracking-wider mb-5"
-               style={{ color: 'rgba(255,255,255,0.35)' }}>configurar comparación</p>
-            <div className="grid grid-cols-4 gap-4 mb-5">
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider mb-2"
-                       style={{ color: 'rgba(255,255,255,0.4)' }}>Objetivo</label>
-                <select value={cmpTarget} onChange={e => { setCmpTarget(e.target.value); setCmpModule(''); setDateOld(''); setDateNew(''); }} style={selectStyle}>
-                  <option value="">— Seleccionar —</option>
-                  {allTargets.map(t => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider mb-2"
-                       style={{ color: 'rgba(255,255,255,0.4)' }}>Módulo</label>
-                <select value={cmpModule} onChange={e => { setCmpModule(e.target.value); setDateOld(''); setDateNew(''); }}
-                  disabled={!cmpTarget} style={{ ...selectStyle, opacity: !cmpTarget ? 0.4 : 1 }}>
-                  <option value="">— Seleccionar —</option>
-                  {[...new Set(sessions.filter(s => s.target_name === cmpTarget).map(s => s.module))].map(m =>
-                    <option key={m} value={m}>{m}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider mb-2"
-                       style={{ color: 'rgba(255,255,255,0.4)' }}>Escaneo antiguo</label>
-                <select value={cmpDateOld} onChange={e => setDateOld(e.target.value)}
-                  disabled={!cmpModule} style={{ ...selectStyle, opacity: !cmpModule ? 0.4 : 1 }}>
-                  <option value="">— Fecha —</option>
-                  {cmpDates.map(d => <option key={d} value={d}>{fmtDate(d)}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider mb-2"
-                       style={{ color: 'rgba(255,255,255,0.4)' }}>Escaneo reciente</label>
-                <select value={cmpDateNew} onChange={e => setDateNew(e.target.value)}
-                  disabled={!cmpModule} style={{ ...selectStyle, opacity: !cmpModule ? 0.4 : 1 }}>
-                  <option value="">— Fecha —</option>
-                  {cmpDates.map(d => <option key={d} value={d}>{fmtDate(d)}</option>)}
-                </select>
-              </div>
-            </div>
-            <button onClick={handleCompare}
-              disabled={!cmpTarget || !cmpModule || !cmpDateOld || !cmpDateNew || cmpLoading}
-              className="px-6 py-2.5 rounded-xl text-xs font-black text-white uppercase tracking-wider transition-all hover:brightness-110 disabled:opacity-40"
-              style={{ background: R.primary, boxShadow: `0 0 16px ${R.primary}40` }}>
-              {cmpLoading ? 'Comparando...' : '› Comparar escaneos'}
-            </button>
-          </div>
+      {/* Filtros */}
+      <div className="flex gap-3 mb-6 flex-wrap">
+        <select value={filterTarget} onChange={e => setFilter(e.target.value)} style={selectStyle}>
+          <option value="">Todos los objetivos</option>
+          {allTargets.map(t => <option key={t} value={t}>{t}</option>)}
+        </select>
+        <select value={filterEstado} onChange={e => setEstado(e.target.value)} style={selectStyle}>
+          <option value="">Todos los veredictos</option>
+          <option value="explotable">Explotable</option>
+          <option value="inconcluso">Inconcluso</option>
+          <option value="no_explotable">No explotable</option>
+        </select>
+        {(filterTarget || filterEstado) && (
+          <button onClick={() => { setFilter(''); setEstado(''); }}
+            className="px-3 py-2 rounded-lg text-xs font-mono transition-all"
+            style={{ border: `1px solid rgba(255,49,49,0.25)`, color: 'rgba(255,255,255,0.5)' }}>
+            Limpiar
+          </button>
+        )}
+      </div>
 
-          {cmpResult && !cmpResult.error && (
-            <div className="grid grid-cols-3 gap-5">
-              {[
-                { key: 'new', label: 'Nuevos', icon: 'add_circle', color: R.primary },
-                { key: 'removed', label: 'Resueltos', icon: 'remove_circle', color: '#4caf50' },
-                { key: 'unchanged', label: 'Sin cambios', icon: 'radio_button_unchecked', color: 'rgba(255,255,255,0.4)' },
-              ].map(({ key, label, icon, color }) => (
-                <div key={key} className="rounded-xl p-5"
-                     style={{ background: R.card, border: `1px solid rgba(255,49,49,0.2)` }}>
-                  <div className="flex items-center gap-2 mb-4">
-                    <span className="material-symbols-outlined text-sm" style={{ color }}>{icon}</span>
-                    <p className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color }}>
-                      {label} · {cmpResult[key]?.length || 0}
-                    </p>
-                  </div>
-                  {cmpResult[key]?.length === 0 ? (
-                    <p className="font-mono text-xs" style={{ color: 'rgba(255,255,255,0.2)' }}>Sin hallazgos</p>
-                  ) : cmpResult[key].map((f, i) => (
-                    <div key={i} className="mb-2 p-3 rounded-lg"
-                         style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}>
-                      <SevBadge sev={f.severity} />
-                      <p className="font-bold text-xs text-white mt-1.5">{f.title}</p>
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          )}
-          {cmpResult?.error && (
-            <p className="font-mono text-xs" style={{ color: R.primary }}>Error al obtener la comparación.</p>
-          )}
+      {loading && (
+        <div className="flex justify-center py-20">
+          <span className="material-symbols-outlined animate-spin" style={{ fontSize: 32, color: R.primary }}>sync</span>
         </div>
       )}
 
-      {/* TIMELINE MODE */}
-      {!cmpMode && (
-        <>
-          <div className="flex gap-3 mb-6">
-            {[
-              { value: filterTarget, setter: setFilter, options: allTargets, placeholder: 'Todos los objetivos' },
-              { value: filterModule, setter: setFModule, options: allModules, placeholder: 'Todos los módulos' },
-            ].map((sel, i) => (
-              <select key={i} value={sel.value} onChange={e => sel.setter(e.target.value)} style={selectStyle}>
-                <option value="">{sel.placeholder}</option>
-                {sel.options.map(o => <option key={o} value={o}>{o}</option>)}
-              </select>
-            ))}
-            {(filterTarget || filterModule) && (
-              <button onClick={() => { setFilter(''); setFModule(''); }}
-                className="px-3 py-2 rounded-lg text-xs font-mono transition-all"
-                style={{ border: `1px solid rgba(255,49,49,0.25)`, color: 'rgba(255,255,255,0.5)' }}>
-                Limpiar
-              </button>
-            )}
-          </div>
+      {!loading && sortedDates.length === 0 && (
+        <div className="text-center py-24 rounded-xl border-2 border-dashed"
+             style={{ borderColor: 'rgba(255,49,49,0.15)' }}>
+          <span className="material-symbols-outlined text-5xl mb-3 block" style={{ color: 'rgba(255,49,49,0.3)' }}>history</span>
+          <p className="text-lg font-black text-white">Sin pruebas registradas</p>
+          <p className="text-xs mt-1" style={{ color: 'rgba(255,255,255,0.3)' }}>
+            Ejecuta vectores desde Targets — cada prueba quedará registrada aquí
+          </p>
+        </div>
+      )}
 
-          {loading && (
-            <div className="flex justify-center py-20">
-              <span className="material-symbols-outlined animate-spin" style={{ fontSize: 32, color: R.primary }}>sync</span>
+      <div className="space-y-8">
+        {sortedDates.map(date => (
+          <div key={date}>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-2.5 h-2.5 rounded-full shrink-0"
+                   style={{ backgroundColor: R.primary, boxShadow: `0 0 8px ${R.primary}` }} />
+              <p className="font-mono text-sm font-bold text-white">{fmtDate(date)}</p>
+              <div className="flex-1 h-px" style={{ background: 'rgba(255,49,49,0.15)' }} />
+              <span className="font-mono text-[10px]" style={{ color: 'rgba(255,255,255,0.3)' }}>
+                {byDate[date].length} prueba{byDate[date].length > 1 ? 's' : ''}
+              </span>
             </div>
-          )}
 
-          {!loading && sortedDates.length === 0 && (
-            <div className="text-center py-24 rounded-xl border-2 border-dashed"
-                 style={{ borderColor: 'rgba(255,49,49,0.15)' }}>
-              <span className="material-symbols-outlined text-5xl mb-3 block" style={{ color: 'rgba(255,49,49,0.3)' }}>history</span>
-              <p className="text-lg font-black text-white">Sin historial disponible</p>
-              <p className="text-xs mt-1" style={{ color: 'rgba(255,255,255,0.3)' }}>
-                Los hallazgos aparecerán aquí tras ejecutar escaneos
-              </p>
-            </div>
-          )}
+            <div className="ml-5 space-y-2 border-l-2 pl-5" style={{ borderColor: 'rgba(255,49,49,0.15)' }}>
+              {byDate[date].map(run => {
+                const isOpen = expanded === run.id;
+                return (
+                  <div key={run.id} className="rounded-xl overflow-hidden"
+                       style={{ background: R.card, border: `1px solid rgba(255,49,49,0.15)` }}>
+                    <button className="w-full flex items-start gap-3 px-5 py-4 text-left transition-all hover:bg-white/5"
+                            onClick={() => setExpanded(isOpen ? null : run.id)}>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap mb-1">
+                          <EstadoBadge estado={run.estado} />
+                          <SevBadge prioridad={run.prioridad} />
+                          <span className="font-mono text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded"
+                            style={{
+                              color: run.mode === 'quick' ? '#c4b5fd' : '#fb923c',
+                              background: run.mode === 'quick' ? 'rgba(139,92,246,0.12)' : 'rgba(251,146,60,0.1)',
+                              border: `1px solid ${run.mode === 'quick' ? 'rgba(139,92,246,0.3)' : 'rgba(251,146,60,0.25)'}`,
+                            }}>
+                            {run.mode === 'quick' ? 'PoC rápida' : 'Ejecución completa'}
+                          </span>
+                        </div>
+                        <p className="font-bold text-sm text-white truncate">{run.vector_titulo || run.vector_name}</p>
+                        <p className="text-xs mt-0.5 truncate" style={{ color: 'rgba(255,255,255,0.4)' }}>
+                          {run.target_name || `Target #${run.target_id}`}
+                          {run.target_url && <span className="font-mono"> · {run.target_url}</span>}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono text-[10px]" style={{ color: 'rgba(255,255,255,0.3)' }}>
+                          {fmtTime(run.completed_at || run.started_at)}
+                        </p>
+                        <p className="font-mono text-[10px] mt-1" style={{ color: 'rgba(255,255,255,0.25)' }}>
+                          {run.iterations} iter.
+                        </p>
+                        <span className="material-symbols-outlined transition-transform inline-block mt-1"
+                              style={{ fontSize: 18, color: 'rgba(255,255,255,0.4)',
+                                       transform: isOpen ? 'rotate(180deg)' : 'none' }}>
+                          expand_more
+                        </span>
+                      </div>
+                    </button>
 
-          <div className="space-y-8">
-            {sortedDates.map(date => (
-              <div key={date}>
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="w-2.5 h-2.5 rounded-full shrink-0"
-                       style={{ backgroundColor: R.primary, boxShadow: `0 0 8px ${R.primary}` }} />
-                  <p className="font-mono text-sm font-bold text-white">{fmtDate(date)}</p>
-                  <div className="flex-1 h-px" style={{ background: 'rgba(255,49,49,0.15)' }} />
-                  <span className="font-mono text-[10px]" style={{ color: 'rgba(255,255,255,0.3)' }}>
-                    {byDate[date].length} sesión{byDate[date].length > 1 ? 'es' : ''}
-                  </span>
-                </div>
-
-                <div className="ml-5 space-y-2 border-l-2 pl-5"
-                     style={{ borderColor: 'rgba(255,49,49,0.15)' }}>
-                  {byDate[date].map(s => {
-                    const key = `${s.target_id}-${s.module}-${s.date}`;
-                    const isOpen = expanded === key;
-                    return (
-                      <div key={key} className="rounded-xl overflow-hidden"
-                           style={{ background: R.card, border: `1px solid rgba(255,49,49,0.15)` }}>
-                        <button className="w-full flex items-center gap-3 px-5 py-4 text-left transition-all hover:bg-white/5"
-                                onClick={() => setExpanded(isOpen ? null : key)}>
-                          <div className="w-2 h-2 rounded-full shrink-0"
-                               style={{ backgroundColor: R.primary }} />
-                          <div className="flex-1 min-w-0 flex items-center gap-2">
-                            <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded"
-                              style={{ color: R.primary, background: R.primaryDim, border: `1px solid ${R.primaryBorder}` }}>
-                              {s.module}
-                            </span>
-                            <span className="font-bold text-sm text-white">{s.target_name}</span>
+                    {isOpen && (
+                      <div className="px-5 pb-5 space-y-3 border-t" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+                        {run.resumen && (
+                          <p className="text-xs leading-relaxed pt-4" style={{ color: 'rgba(255,255,255,0.65)' }}>
+                            {run.resumen}
+                          </p>
+                        )}
+                        {run.evidencia_tecnica && (
+                          <div className="space-y-1">
+                            <p className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.25)' }}>
+                              evidencia técnica
+                            </p>
+                            <pre className="rounded-xl px-3 py-2.5 text-[10px] leading-relaxed font-mono whitespace-pre-wrap"
+                                 style={{ background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.06)', color: 'rgba(255,255,255,0.7)', maxHeight: 200, overflowY: 'auto' }}>
+                              {run.evidencia_tecnica}
+                            </pre>
                           </div>
-                          <span className="font-mono text-[10px] shrink-0"
-                                style={{ color: 'rgba(255,255,255,0.35)' }}>
-                            {s.count} hallazgo{s.count !== 1 ? 's' : ''}
-                          </span>
-                          <span className="material-symbols-outlined transition-transform"
-                                style={{ fontSize: 18, color: 'rgba(255,255,255,0.4)',
-                                         transform: isOpen ? 'rotate(180deg)' : 'none' }}>
-                            expand_more
-                          </span>
-                        </button>
-
-                        {isOpen && (
-                          <div className="border-t divide-y"
-                               style={{ borderColor: 'rgba(255,49,49,0.1)', '--tw-divide-opacity': 1 }}>
-                            {s.findings.map((f, fi) => (
-                              <div key={fi} className="flex items-start gap-3 px-5 py-3 hover:bg-white/5 transition-colors">
-                                <SevBadge sev={f.severity} />
-                                <div className="min-w-0 flex-1">
-                                  <p className="font-bold text-sm text-white">{f.title}</p>
-                                  {f.description && (
-                                    <p className="font-mono text-[10px] mt-0.5 line-clamp-2"
-                                       style={{ color: 'rgba(255,255,255,0.3)' }}>{f.description}</p>
-                                  )}
-                                </div>
-                                <p className="font-mono text-[10px] shrink-0 ml-auto"
-                                   style={{ color: 'rgba(255,255,255,0.2)' }}>
-                                  {f.scan_date ? new Date(f.scan_date).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : ''}
-                                </p>
-                              </div>
-                            ))}
+                        )}
+                        {run.comando_clave && (
+                          <div className="space-y-1">
+                            <p className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.25)' }}>
+                              comando clave
+                            </p>
+                            <pre className="rounded-xl px-3 py-2 text-[10px] font-mono overflow-x-auto"
+                                 style={{ background: 'rgba(0,0,0,0.5)', border: '1px solid rgba(139,92,246,0.2)', color: '#c4b5fd' }}>
+                              $ {run.comando_clave}
+                            </pre>
+                          </div>
+                        )}
+                        {run.impacto_negocio && (
+                          <div className="space-y-1">
+                            <p className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.25)' }}>
+                              impacto de negocio
+                            </p>
+                            <p className="text-[11px] leading-relaxed" style={{ color: 'rgba(255,255,255,0.55)' }}>
+                              {run.impacto_negocio}
+                            </p>
+                          </div>
+                        )}
+                        {run.recomendacion && (
+                          <div className="rounded-xl p-3 space-y-1"
+                               style={{ background: 'rgba(74,222,128,0.05)', border: '1px solid rgba(74,222,128,0.15)' }}>
+                            <p className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(74,222,128,0.5)' }}>
+                              recomendación de mitigación
+                            </p>
+                            <p className="text-[11px] leading-relaxed" style={{ color: 'rgba(255,255,255,0.6)' }}>
+                              {run.recomendacion}
+                            </p>
                           </div>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </>
-      )}
+        ))}
+      </div>
     </div>
   );
 }

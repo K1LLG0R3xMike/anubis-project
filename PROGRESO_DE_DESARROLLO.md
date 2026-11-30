@@ -312,7 +312,11 @@ Las decisiones que dieron forma al proyecto, con su *porqué*:
 - Frontend con estado de autorización y registro de targets autorizados.
 
 **Pendiente / en evaluación:** *(ver `Anubis_Pendientes.txt` en el escritorio)*
-- Normalización del esquema de URL al registrar targets.
+- **Montar el sandbox en la máquina** (`sudo ./deploy/setup_agent_sandbox.sh`): paso de
+  operación, no de código. Con `POLICY_READY=True`, hasta que el sandbox esté montado los runs
+  del agente caen en `[SANDBOX_ERROR]`. Es el bloqueante para probar el agente de punta a punta.
+- Normalización del esquema de URL al registrar targets *(el lado de **lookup** ya se arregló:
+  `db_findings.py` busca el target con/sin esquema; falta normalizar en el **registro**)*.
 - Completar las pruebas comparativas de §5.5.
 - Profundizar el análisis coste/calidad de §5.6 (la vía «Claude API» como config B).
 - Evaluación de abrir, de forma controlada, algún flag dual-use en `command_policy`.

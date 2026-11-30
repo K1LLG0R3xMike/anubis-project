@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import axios from 'axios';
 import LiveTerminal from '../components/LiveTerminal';
 import CeleryMonitorPanel from '../components/CeleryMonitorPanel';
@@ -103,9 +104,10 @@ function DataStatusBar({ target, findings, loading }) {
 }
 
 export default function AttackTargets() {
+  const location = useLocation();
   // ── Targets ───────────────────────────────────────────────────────────────
   const [targets, setTargets]     = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(location.state?.targetId ?? null);
   const [loading, setLoading]     = useState(true);
 
   // derivado — siempre en sync con targets sin setSelected extra
@@ -163,9 +165,9 @@ export default function AttackTargets() {
   // ── Autorizaciones ──────────────────────────────────────────────────────────
   const [authorizations, setAuthorizations] = useState([]);
   const [showAuthForm, setShowAuthForm]     = useState(false);
+  const [currentUser, setCurrentUser]       = useState('');   // usuario logueado (autoriza)
   const [authForm, setAuthForm] = useState({
-    domain_pattern: '', valid_from: '', valid_until: '',
-    authorized_by: 'admin', allowed_intrusiveness: 'active', notes: '',
+    valid_from: '', valid_until: '', allowed_intrusiveness: 'active', notes: '',
   });
   const [authWarn, setAuthWarn] = useState(false);   // modal: planear sin autorización
 
@@ -207,6 +209,9 @@ export default function AttackTargets() {
   useEffect(() => {
     fetchTargets().finally(() => setLoading(false));
     fetchAuthorizations();
+    // Usuario logueado para prellenar "autorizado por" (login aún en progreso:
+    // si /auth/me falla, se cae a 'admin' al registrar).
+    axios.get(`${BASE}/auth/me`).then(r => setCurrentUser(r.data?.username || '')).catch(() => {});
     const iv = setInterval(fetchTargets, 8000);
     return () => clearInterval(iv);
   }, [fetchTargets, fetchAuthorizations]);
@@ -259,14 +264,21 @@ export default function AttackTargets() {
 
   const registerAuthorization = async (e) => {
     e.preventDefault();
+    if (!selected) return;
+    const host = _authHost(selected.url);   // el objetivo ya se conoce: se deriva del target
     try {
       await axios.post(`${BASE}/authorized-targets`, {
-        ...authForm,
-        valid_from:  new Date(authForm.valid_from).toISOString(),
-        valid_until: new Date(authForm.valid_until).toISOString(),
+        domain_pattern: host,
+        // Fechas solo-día: válida desde el inicio del día hasta el final (23:59:59),
+        // así "hasta <hoy>" cubre todo ese día.
+        valid_from:  new Date(`${authForm.valid_from}T00:00:00`).toISOString(),
+        valid_until: new Date(`${authForm.valid_until}T23:59:59`).toISOString(),
+        authorized_by: currentUser || 'admin',
+        allowed_intrusiveness: authForm.allowed_intrusiveness,
+        notes: authForm.notes || null,
       });
       setShowAuthForm(false);
-      setAuthForm({ domain_pattern: '', valid_from: '', valid_until: '', authorized_by: 'admin', allowed_intrusiveness: 'active', notes: '' });
+      setAuthForm({ valid_from: '', valid_until: '', allowed_intrusiveness: 'active', notes: '' });
       fetchAuthorizations();
     } catch (err) {
       alert(err.response?.data?.detail || 'Error registrando autorización');
@@ -446,61 +458,16 @@ export default function AttackTargets() {
                       </div>
                     )}
 
-                    {/* Registrar autorización — llamativo y parpadeante si falta */}
+                    {/* Registrar autorización — abre el modal; parpadea si falta */}
                     <div className="mt-2">
-                      {showAuthForm ? (
-                        <button onClick={() => setShowAuthForm(false)}
-                          className="text-[10px] font-bold transition-all hover:text-white"
-                          style={{ color: 'rgba(255,255,255,0.4)' }}>
-                          ✕ cancelar
-                        </button>
-                      ) : (
-                        <button onClick={() => setShowAuthForm(true)}
-                          className="w-full py-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all hover:brightness-110"
-                          style={ selectedHasAuth
-                            ? { background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.6)' }
-                            : { background: R.primary, color: '#fff', boxShadow: `0 0 14px ${R.primary}70`, animation: 'pulse-red 1.6s infinite' } }>
-                          <span className="material-symbols-outlined text-[14px]">add_moderator</span>
-                          Registrar autorización
-                        </button>
-                      )}
-
-                      {showAuthForm && (
-                        <form className="mt-2 rounded-xl p-3 space-y-1.5"
-                              style={{ background: 'rgba(0,0,0,0.3)', border: '1px solid rgba(255,49,49,0.15)' }}
-                              onSubmit={registerAuthorization}>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <input type="text" placeholder="*.ejemplo.com" required
-                              value={authForm.domain_pattern}
-                              onChange={e => setAuthForm(f => ({ ...f, domain_pattern: e.target.value }))}
-                              style={{ background: '#1a0505', border: '1px solid rgba(255,49,49,0.2)', color: 'white', borderRadius: 6, padding: '4px 8px', fontSize: 10 }} />
-                            <input type="text" placeholder="Autorizado por" required
-                              value={authForm.authorized_by}
-                              onChange={e => setAuthForm(f => ({ ...f, authorized_by: e.target.value }))}
-                              style={{ background: '#1a0505', border: '1px solid rgba(255,49,49,0.2)', color: 'white', borderRadius: 6, padding: '4px 8px', fontSize: 10 }} />
-                            <input type="datetime-local" required
-                              value={authForm.valid_from}
-                              onChange={e => setAuthForm(f => ({ ...f, valid_from: e.target.value }))}
-                              style={{ background: '#1a0505', border: '1px solid rgba(255,49,49,0.2)', color: 'white', borderRadius: 6, padding: '4px 8px', fontSize: 10 }} />
-                            <input type="datetime-local" required
-                              value={authForm.valid_until}
-                              onChange={e => setAuthForm(f => ({ ...f, valid_until: e.target.value }))}
-                              style={{ background: '#1a0505', border: '1px solid rgba(255,49,49,0.2)', color: 'white', borderRadius: 6, padding: '4px 8px', fontSize: 10 }} />
-                          </div>
-                          <div className="flex gap-1.5">
-                            <select value={authForm.allowed_intrusiveness}
-                              onChange={e => setAuthForm(f => ({ ...f, allowed_intrusiveness: e.target.value }))}
-                              style={{ flex: 1, background: '#1a0505', border: '1px solid rgba(255,49,49,0.2)', color: 'white', borderRadius: 6, padding: '4px 8px', fontSize: 10 }}>
-                              <option value="passive">Passive</option>
-                              <option value="active">Active</option>
-                              <option value="exploitive">Exploitive</option>
-                            </select>
-                            <button type="submit"
-                              className="px-4 py-1 rounded-lg text-[10px] font-black text-black"
-                              style={{ backgroundColor: R.primary }}>Registrar</button>
-                          </div>
-                        </form>
-                      )}
+                      <button onClick={() => setShowAuthForm(true)}
+                        className="w-full py-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all hover:brightness-110"
+                        style={ selectedHasAuth
+                          ? { background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.6)' }
+                          : { background: R.primary, color: '#fff', boxShadow: `0 0 14px ${R.primary}70`, animation: 'pulse-red 1.6s infinite' } }>
+                        <span className="material-symbols-outlined text-[14px]">add_moderator</span>
+                        Registrar autorización
+                      </button>
                     </div>
                   </div>
 
@@ -1077,6 +1044,123 @@ export default function AttackTargets() {
                   className="flex-1 py-3 rounded-xl text-xs font-black text-white transition-all hover:brightness-110 disabled:opacity-50"
                   style={{ background: R.primary }}>
                   {adding ? 'Añadiendo...' : 'Añadir Target'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Registrar autorización — modal */}
+      {showAuthForm && selected && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
+             style={{ background: 'rgba(0,0,0,0.8)' }}
+             onClick={e => { if (e.target === e.currentTarget) setShowAuthForm(false); }}>
+          <div className="w-full max-w-md rounded-2xl overflow-hidden"
+               style={{ background: '#1a0505', border: `1px solid ${R.primaryBorder}` }}>
+
+            {/* Cabecera */}
+            <div className="px-6 py-4 flex items-center gap-3"
+                 style={{ background: 'rgba(255,49,49,0.12)', borderBottom: `1px solid ${R.primaryBorder}` }}>
+              <span className="material-symbols-outlined" style={{ color: R.primary, fontSize: 22 }}>add_moderator</span>
+              <div className="min-w-0">
+                <h3 className="text-base font-black text-white">Registrar autorización</h3>
+                <p className="text-[10px] truncate" style={{ color: 'rgba(255,255,255,0.4)' }}>{selected.name}</p>
+              </div>
+              <button onClick={() => setShowAuthForm(false)}
+                      className="ml-auto text-white/30 hover:text-white transition-colors shrink-0">
+                <span className="material-symbols-outlined" style={{ fontSize: 18 }}>close</span>
+              </button>
+            </div>
+
+            <form onSubmit={registerAuthorization} className="px-6 py-5 space-y-4">
+
+              {/* Objetivo (solo lectura — se deriva del target) */}
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider mb-1.5"
+                       style={{ color: 'rgba(255,255,255,0.4)' }}>Objetivo</label>
+                <div className="w-full px-4 py-2.5 rounded-xl font-mono text-sm flex items-center gap-2"
+                     style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.7)' }}>
+                  <span className="material-symbols-outlined text-[15px]" style={{ color: R.primary }}>language</span>
+                  {_authHost(selected.url)}
+                </div>
+                <p className="text-[9px] mt-1" style={{ color: 'rgba(255,255,255,0.3)' }}>
+                  La autorización cubre este host (tomado del target).
+                </p>
+              </div>
+
+              {/* Autorizado por (solo lectura — usuario logueado) */}
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider mb-1.5"
+                       style={{ color: 'rgba(255,255,255,0.4)' }}>Autorizado por</label>
+                <div className="w-full px-4 py-2.5 rounded-xl text-sm flex items-center gap-2"
+                     style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.7)' }}>
+                  <span className="material-symbols-outlined text-[16px]" style={{ color: R.primary }}>account_circle</span>
+                  {currentUser || '— usuario actual —'}
+                </div>
+              </div>
+
+              {/* Fechas (solo día, con calendario) */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider mb-1.5"
+                         style={{ color: 'rgba(255,255,255,0.4)' }}>Válida desde</label>
+                  <input type="date" required value={authForm.valid_from}
+                    onChange={e => setAuthForm(f => ({ ...f, valid_from: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl text-sm text-white outline-none"
+                    style={{ background: 'rgba(255,255,255,0.05)', border: `1px solid ${R.primaryBorder}`, colorScheme: 'dark' }} />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider mb-1.5"
+                         style={{ color: 'rgba(255,255,255,0.4)' }}>Válida hasta</label>
+                  <input type="date" required value={authForm.valid_until}
+                    min={authForm.valid_from || undefined}
+                    onChange={e => setAuthForm(f => ({ ...f, valid_until: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl text-sm text-white outline-none"
+                    style={{ background: 'rgba(255,255,255,0.05)', border: `1px solid ${R.primaryBorder}`, colorScheme: 'dark' }} />
+                </div>
+              </div>
+
+              {/* Intrusividad (informativo) */}
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider mb-1.5"
+                       style={{ color: 'rgba(255,255,255,0.4)' }}>
+                  Nivel de intrusividad <span style={{ color: 'rgba(255,255,255,0.25)' }}>· informativo</span>
+                </label>
+                <select value={authForm.allowed_intrusiveness}
+                  onChange={e => setAuthForm(f => ({ ...f, allowed_intrusiveness: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl text-sm text-white outline-none"
+                  style={{ background: 'rgba(255,255,255,0.05)', border: `1px solid ${R.primaryBorder}`, colorScheme: 'dark' }}>
+                  <option value="passive">Passive — solo lectura</option>
+                  <option value="active">Active — envía payloads</option>
+                  <option value="exploitive">Exploitive — explotación completa</option>
+                </select>
+                <p className="text-[9px] mt-1" style={{ color: 'rgba(255,255,255,0.3)' }}>
+                  Es una prueba de pentest; este nivel es referencia, no un límite estricto.
+                </p>
+              </div>
+
+              {/* Notas (opcional) */}
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider mb-1.5"
+                       style={{ color: 'rgba(255,255,255,0.4)' }}>Notas <span style={{ color: 'rgba(255,255,255,0.25)' }}>· opcional</span></label>
+                <textarea rows={2} value={authForm.notes}
+                  onChange={e => setAuthForm(f => ({ ...f, notes: e.target.value }))}
+                  placeholder="Alcance, contacto, nº de ticket…"
+                  className="w-full px-3 py-2.5 rounded-xl text-sm text-white outline-none resize-none"
+                  style={{ background: 'rgba(255,255,255,0.05)', border: `1px solid ${R.primaryBorder}` }} />
+              </div>
+
+              {/* Botones */}
+              <div className="flex gap-3 pt-1">
+                <button type="button" onClick={() => setShowAuthForm(false)}
+                  className="flex-1 py-3 rounded-xl text-xs font-bold text-white transition-all hover:text-white"
+                  style={{ border: `1px solid rgba(255,255,255,0.15)`, color: 'rgba(255,255,255,0.6)' }}>Cancelar</button>
+                <button type="submit"
+                  className="flex-1 py-3 rounded-xl text-xs font-black text-white transition-all hover:brightness-110 flex items-center justify-center gap-1.5"
+                  style={{ background: R.primary, boxShadow: `0 0 14px ${R.primary}60` }}>
+                  <span className="material-symbols-outlined text-[15px]">verified_user</span>
+                  Registrar
                 </button>
               </div>
             </form>
