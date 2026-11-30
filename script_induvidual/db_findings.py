@@ -22,9 +22,21 @@ def save_findings(url, module, findings):
         conn = psycopg2.connect(DATABASE_URL)
         cur = conn.cursor()
 
-        db_url = url if url.startswith('http') else 'https://' + url
-        cur.execute("SELECT id FROM targets WHERE url = %s", (db_url,))
-        row = cur.fetchone()
+        # El target puede estar guardado con o sin esquema (http/https). Se busca
+        # de forma tolerante: tal cual, sin esquema y con cada esquema. Antes se
+        # forzaba 'https://'+url, y un target registrado sin esquema (p.ej.
+        # 'demo.testfire.net') no casaba → los findings se descartaban en silencio.
+        if url.startswith("http"):
+            bare = url.split("://", 1)[1]
+            candidates = [url, bare, "https://" + bare, "http://" + bare]
+        else:
+            candidates = [url, "https://" + url, "http://" + url]
+        row = None
+        for cand in dict.fromkeys(candidates):   # dedup conservando el orden
+            cur.execute("SELECT id FROM targets WHERE url = %s", (cand,))
+            row = cur.fetchone()
+            if row:
+                break
         if not row:
             print(f"[!] findings_db: target no encontrado para {url}")
             cur.close(); conn.close()

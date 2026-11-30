@@ -12,8 +12,8 @@ from urllib.parse import urlparse
 
 # ── Límites por modo ──────────────────────────────────────────────────────────
 
-QUICK_MAX_ITER   = 3
-FULL_MAX_ITER    = 8
+QUICK_MAX_ITER   = 5
+FULL_MAX_ITER    = 12
 QUICK_CMD_TIMEOUT = 60
 FULL_CMD_TIMEOUT  = 180
 MAX_OUTPUT_CHARS  = 6000
@@ -633,7 +633,8 @@ Inicia el análisis. Responde en JSON estricto."""
 
     aborted = False
     sandbox_failed = None
-    commands_executed = 0   # comandos que REALMENTE corrieron (no intentos rechazados)
+    commands_executed = 0      # comandos que REALMENTE corrieron (no rechazados)
+    has_evidence_output = False # ¿algún comando devolvió salida REAL (stdout no vacío)?
     while iterations < max_iter:
         if abort_check is not None and abort_check():
             aborted = True
@@ -708,6 +709,23 @@ Inicia el análisis. Responde en JSON estricto."""
                 })
                 continue
 
+            # Guard A: no se puede concluir "explotable" si NINGÚN comando devolvió
+            # salida real (todos vacíos o con error). Evita que el modelo invente la
+            # evidencia (p.ej. #14: todos los curl fallaron por el cert caducado y aun
+            # así "concluyó" explotable con un 302 + formulario inventados).
+            if candidate.get('estado') == 'explotable' and not has_evidence_output:
+                publish_fn("[WARN] La IA intentó concluir 'explotable' sin salida real de ningún comando — se le exige evidencia")
+                history.append({
+                    'iter': iterations, 'reasoning': reasoning,
+                    'tool': step.get('herramienta', '?'),
+                    'cmd': '(sin evidencia — explotable sin salida real)',
+                    'output': '[SISTEMA] NO puedes concluir "explotable": ningún comando que ejecutaste devolvió '
+                              'salida real que lo respalde (todas vacías o con error). Ejecuta un comando que PRUEBE '
+                              'el impacto y MUESTRE su salida. Si falla por certificado caducado/autofirmado, añade -k. '
+                              'Si no lo puedes demostrar con evidencia real, concluye "inconcluso" o "no_explotable".',
+                })
+                continue
+
             final_result = candidate
             estado = final_result.get('estado', 'inconcluso')
             icons = {'explotable': '⚠ EXPLOTABLE', 'no_explotable': '✓ NO EXPLOTABLE', 'inconcluso': '? INCONCLUSO'}
@@ -770,6 +788,8 @@ Inicia el análisis. Responde en JSON estricto."""
                        reason=str(sandbox_failed)[:300], exit_code=None, output_excerpt=None)
                 break
             output = _format_sandbox_output(sb)
+            if (sb.get('stdout') or '').strip():
+                has_evidence_output = True   # el comando devolvió contenido real
             _audit(iteration=iterations, command=cmd, decision='allowed',
                    reason=None, exit_code=sb.get('exit_code'), output_excerpt=output[:500])
         else:
@@ -789,6 +809,8 @@ Inicia el análisis. Responde en JSON estricto."""
             risk = step.get('riesgo_comando', 'medio').upper()
             publish_fn(f"[CMD:{risk}] $ {cmd}")
             output = execute_shell_command(cmd, timeout=cmd_timeout)
+            if output and not output.startswith(('(sin output)', '[TIMEOUT]', '[ERROR]')):
+                has_evidence_output = True
             _audit(iteration=iterations, command=cmd, decision='allowed',
                    reason=None, exit_code=None, output_excerpt=output[:500])
 
