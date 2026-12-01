@@ -150,6 +150,14 @@ ADMIN_USER = os.getenv("ANUBIS_ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.getenv("ANUBIS_ADMIN_PASSWORD", "")
 JWT_SECRET = os.getenv("ANUBIS_JWT_SECRET", "")
 JWT_EXPIRE_MINUTES = int(os.getenv("ANUBIS_JWT_EXPIRE_MINUTES", "720"))
+# Clave Fernet para cifrar secretos en reposo (API keys de IA por usuario).
+# DISTINTA de JWT_SECRET. Ver crypto_box.py. Generar con:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+SECRET_KEY = os.getenv("ANUBIS_SECRET_KEY", "")
+# IA: si un usuario no tiene su propia API key configurada, ¿se cae a las keys
+# del .env (platform default)? Default False = demo estricto (sin key propia no
+# hay IA). Poner a True solo para uso single-user del propio dueño.
+AI_ALLOW_ENV_FALLBACK = os.getenv("ANUBIS_AI_ALLOW_ENV_FALLBACK", "").lower() in ("1", "true", "yes")
 # Login: máximo de intentos fallidos por IP dentro de la ventana (segundos).
 LOGIN_MAX_FAILURES = int(os.getenv("ANUBIS_LOGIN_MAX_FAILURES", "5"))
 LOGIN_WINDOW_SECONDS = int(os.getenv("ANUBIS_LOGIN_WINDOW_SECONDS", "300"))
@@ -158,7 +166,9 @@ LOGIN_WINDOW_SECONDS = int(os.getenv("ANUBIS_LOGIN_WINDOW_SECONDS", "300"))
 # Orígenes del frontend autorizados a llamar a la API (separados por coma).
 CORS_ORIGINS = [
     o.strip().rstrip("/")
-    for o in os.getenv("ANUBIS_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+    # 5173 = frontend Anubis (Vite). 5174 = panel de administración standalone (admin-panel/).
+    for o in os.getenv("ANUBIS_CORS_ORIGINS",
+                       "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174").split(",")
     if o.strip()
 ]
 

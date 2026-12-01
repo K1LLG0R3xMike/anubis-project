@@ -5,6 +5,9 @@ from sqlalchemy.orm import Session
 import models, database
 import config
 import auth
+import ai_config
+import crypto_box
+import admin_routes
 from tasks import run_full_scan, run_individual_scan, analyze_report_with_ai
 from scan_modules import discover_modules, module_label, get_module_queue, set_module_queue
 from pydantic import BaseModel
@@ -96,12 +99,21 @@ with engine.connect() as conn:
     # Fase 2: abort cooperativo y autorización bajo la que corre cada vector run
     conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS abort_requested BOOLEAN DEFAULT FALSE;"))
     conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS authorized_target_id INTEGER;"))
+    # Multi-usuario: rol de administrador (acceso a /admin)
+    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;"))
     conn.commit()
 
 # Fase 1: primer usuario desde .env si la tabla users está vacía
 auth.bootstrap_admin()
+# Multi-usuario: asegura que la cuenta dueña (ANUBIS_ADMIN_USER) sea admin, aunque
+# se creara antes de existir la columna is_admin. Idempotente.
+auth.ensure_owner_is_admin()
 
 app = FastAPI()
+
+# Admin de usuarios (/admin/*). Router aparte; cada endpoint exige rol admin
+# (auth.require_admin → 404 a no-admin). AuthMiddleware ya pone request.state.user.
+app.include_router(admin_routes.router)
 
 # Autenticación obligatoria en todo (HTTP, /reports estáticos y WebSockets).
 # Se registra ANTES que CORS para quedar por dentro: así los 401 llevan
@@ -241,7 +253,7 @@ def verify_token(request: Request):
 @app.get("/auth/me")
 def auth_me(request: Request, db: Session = Depends(database.get_db)):
     user = db.get(models.User, auth.current_user(request)["id"])
-    return {"id": user.id, "username": user.username,
+    return {"id": user.id, "username": user.username, "is_admin": bool(user.is_admin),
             "created_at": user.created_at, "last_login": user.last_login}
 
 @app.post("/auth/change-password")
@@ -265,6 +277,92 @@ def auth_logout(request: Request, db: Session = Depends(database.get_db)):
     user.token_version += 1
     db.commit()
     return {"ok": True}
+
+
+# ─── Configuración de IA por usuario ──────────────────────────────────────────
+# Cada usuario trae su propia API key (cifrada en reposo). Las keys NUNCA se
+# devuelven en claro: la UI solo ve una máscara '••••last4'. Convención del PUT
+# para cada campo *_key: None/omitido = dejar como está; "" = borrar; valor = fijar.
+
+class AISettingsIn(BaseModel):
+    provider:        Optional[Literal["gemini", "claude", "openai"]] = None
+    gemini_key:      Optional[str] = None
+    gemini_model:    Optional[str] = None
+    anthropic_key:   Optional[str] = None
+    claude_model:    Optional[str] = None
+    openai_key:      Optional[str] = None
+    openai_model:    Optional[str] = None
+    openai_base_url: Optional[str] = None
+
+
+def _ai_settings_view(row) -> dict:
+    """Vista segura (sin keys en claro) de la config de IA de un usuario."""
+    def block(enc, model, base=None):
+        plain = crypto_box.decrypt(enc) if (enc and crypto_box.is_ready()) else None
+        d = {"has_key": bool(enc), "masked": crypto_box.mask(plain) if plain else "", "model": model or ""}
+        if base is not None:
+            d["base_url"] = base or ""
+        return d
+    return {
+        "provider": (row.provider if row else "gemini"),
+        "gemini": block(row.gemini_key_enc if row else None,    row.gemini_model if row else "gemini-2.5-flash"),
+        "claude": block(row.anthropic_key_enc if row else None, row.claude_model if row else "claude-sonnet-4-6"),
+        "openai": block(row.openai_key_enc if row else None,    row.openai_model if row else "gpt-4o",
+                        row.openai_base_url if row else ""),
+        "encryption_ready": crypto_box.is_ready(),
+    }
+
+
+@app.get("/auth/ai-settings")
+def get_ai_settings(request: Request, db: Session = Depends(database.get_db)):
+    uid = auth.current_user(request)["id"]
+    row = db.get(models.UserAISettings, uid)
+    return _ai_settings_view(row)
+
+
+@app.put("/auth/ai-settings")
+def put_ai_settings(data: AISettingsIn, request: Request, db: Session = Depends(database.get_db)):
+    uid = auth.current_user(request)["id"]
+    # Guardar una key nueva exige que el cifrado esté configurado (fail-closed).
+    setting_a_key = any(v for v in (data.gemini_key, data.anthropic_key, data.openai_key))
+    if setting_a_key and not crypto_box.is_ready():
+        raise HTTPException(status_code=503,
+                            detail="El servidor no tiene ANUBIS_SECRET_KEY configurada; no se pueden guardar API keys.")
+    row = db.get(models.UserAISettings, uid)
+    if row is None:
+        row = models.UserAISettings(user_id=uid)
+        db.add(row)
+
+    if data.provider is not None:        row.provider = data.provider
+    if data.gemini_model is not None:    row.gemini_model = data.gemini_model or None
+    if data.claude_model is not None:    row.claude_model = data.claude_model or None
+    if data.openai_model is not None:    row.openai_model = data.openai_model or None
+    if data.openai_base_url is not None: row.openai_base_url = data.openai_base_url or None
+
+    def apply_key(new_val, attr):
+        if new_val is None:
+            return                       # dejar como está
+        setattr(row, attr, crypto_box.encrypt(new_val) if new_val else None)  # ""=borrar
+    apply_key(data.gemini_key,    "gemini_key_enc")
+    apply_key(data.anthropic_key, "anthropic_key_enc")
+    apply_key(data.openai_key,    "openai_key_enc")
+
+    db.commit()
+    db.refresh(row)
+    return _ai_settings_view(row)
+
+
+@app.post("/auth/ai-settings/test")
+def test_ai_settings(request: Request, db: Session = Depends(database.get_db)):
+    """Llama al proveedor activo con las keys guardadas del usuario y reporta si
+    responde. Usa la propia quota del usuario (llamada mínima)."""
+    uid = auth.current_user(request)["id"]
+    cfg = ai_config.resolve_for_user(db, uid)
+    if cfg is None:
+        return {"ok": False, "message": "No tienes una API key utilizable para el proveedor activo."}
+    from ai_agent import validate
+    ok, message = validate(cfg)
+    return {"ok": ok, "message": message, "provider": cfg.provider, "source": cfg.source}
 
 @app.delete("/targets/{target_id}")
 def delete_target(target_id: int, db: Session = Depends(database.get_db)):
@@ -1408,7 +1506,7 @@ def download_report_docx(report_id: int, db: Session = Depends(database.get_db))
 
 
 @app.post("/reports/{report_id}/ai-analyze")
-def ai_analyze_report(report_id: int, db: Session = Depends(database.get_db)):
+def ai_analyze_report(report_id: int, request: Request, db: Session = Depends(database.get_db)):
     """
     Dispatch a Celery task that calls the AI agent and fills ai_content slots.
     Returns immediately — poll GET /reports/{id} until ai_enhanced=true.
@@ -1418,6 +1516,12 @@ def ai_analyze_report(report_id: int, db: Session = Depends(database.get_db)):
     r = db.query(models.Report).filter(models.Report.id == report_id).first()
     if not r:
         raise HTTPException(status_code=404, detail="Reporte no encontrado")
+
+    # IA por usuario: exige que quien pide el análisis tenga una key utilizable.
+    uid = auth.current_user(request)["id"]
+    if ai_config.resolve_for_user(db, uid) is None:
+        raise HTTPException(status_code=400,
+                            detail="No tienes una API key de IA configurada. Añádela en Configuración.")
 
     if r.status == "analyzing":
         # Use the precise start timestamp stored in ai_content when analysis began.
@@ -1447,7 +1551,7 @@ def ai_analyze_report(report_id: int, db: Session = Depends(database.get_db)):
     r.status = "analyzing"
     db.commit()
 
-    task = analyze_report_with_ai.delay(report_id)
+    task = analyze_report_with_ai.delay(report_id, uid)
     return {"message": "Análisis IA iniciado", "task_id": task.id}
 
 
@@ -1456,7 +1560,7 @@ def ai_analyze_report(report_id: int, db: Session = Depends(database.get_db)):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/attack/ai-plan/{target_id}")
-def generate_ai_attack_plan(target_id: int, db: Session = Depends(database.get_db)):
+def generate_ai_attack_plan(target_id: int, request: Request, db: Session = Depends(database.get_db)):
     target = db.query(models.Target).filter(models.Target.id == target_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="Target no encontrado")
@@ -1499,9 +1603,13 @@ Genera un plan de ataque en formato JSON con la siguiente estructura exacta (sin
 
 Ordena los vectores por prioridad descendente. Sé específico y técnico. Usa los findings reales como base."""
 
+    cfg = ai_config.resolve_for_user(db, auth.current_user(request)["id"])
+    if cfg is None:
+        raise HTTPException(status_code=400,
+                            detail="No tienes una API key de IA configurada. Añádela en Configuración.")
     try:
         from ai_agent import _call_ai
-        raw = _call_ai(prompt)
+        raw = _call_ai(prompt, cfg)
         raw = raw.strip()
         # strip code fences if model adds them
         import re as _re

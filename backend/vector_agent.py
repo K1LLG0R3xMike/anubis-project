@@ -564,7 +564,7 @@ def _clean_json(raw: str) -> dict:
 def run_vector_agent(run_id: int, target_url: str, target_name: str,
                      waf: str, vector: dict, mode: str,
                      user_instructions: str, publish_fn, scan_context: str = '',
-                     abort_check=None, audit_fn=None):
+                     abort_check=None, audit_fn=None, ai_cfg=None):
     """
     Loop agente principal.
     publish_fn(msg: str) se llama por cada línea de log.
@@ -656,7 +656,7 @@ Inicia el análisis. Responde en JSON estricto."""
         prompt = f"{full_system}\n\n{initial_ctx}{history_block}"
 
         try:
-            raw = _call_ai(prompt)
+            raw = _call_ai(prompt, ai_cfg)
             step = _clean_json(raw)
         except Exception as e:
             publish_fn(f"[ERROR] IA falló en iteración {iterations}: {e}")

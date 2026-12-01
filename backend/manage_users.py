@@ -9,6 +9,8 @@ Gestión de usuarios de Anubis desde la terminal (Fase 1).
     python manage_users.py disable <usuario>     # bloquea el acceso y revoca sesiones
     python manage_users.py enable <usuario>
     python manage_users.py revoke <usuario>      # cierra todas sus sesiones (invalida sus JWT)
+    python manage_users.py admin <usuario>       # concede rol de administrador
+    python manage_users.py unadmin <usuario>     # retira rol de administrador
 
 Ejecutar desde backend/ con el venv activo. Lee DATABASE_URL de backend/.env.
 """
@@ -44,7 +46,7 @@ def _get(db, username):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Gestión de usuarios de Anubis")
-    parser.add_argument("action", choices=["list", "create", "passwd", "disable", "enable", "revoke"])
+    parser.add_argument("action", choices=["list", "create", "passwd", "disable", "enable", "revoke", "admin", "unadmin"])
     parser.add_argument("username", nargs="?")
     args = parser.parse_args()
     if args.action != "list" and not args.username:
@@ -56,7 +58,8 @@ def main() -> None:
         if args.action == "list":
             for u in db.query(models.User).order_by(models.User.id):
                 estado = "activo" if u.is_active else "DESHABILITADO"
-                print(f"{u.id:>3}  {u.username:<24} {estado:<14} último login: {u.last_login or '-'}")
+                rol = "ADMIN" if u.is_admin else "usuario"
+                print(f"{u.id:>3}  {u.username:<24} {estado:<14} {rol:<8} último login: {u.last_login or '-'}")
             return
         if args.action == "create":
             if db.query(models.User).filter(models.User.username == args.username).first():
@@ -76,6 +79,12 @@ def main() -> None:
             elif args.action == "enable":
                 user.is_active = True
                 msg = f"Usuario '{args.username}' habilitado"
+            elif args.action == "admin":
+                user.is_admin = True
+                msg = f"Usuario '{args.username}' ahora es administrador"
+            elif args.action == "unadmin":
+                user.is_admin = False
+                msg = f"Usuario '{args.username}' ya no es administrador"
             else:  # revoke
                 user.token_version += 1
                 msg = f"Sesiones de '{args.username}' revocadas"
