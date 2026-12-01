@@ -110,6 +110,28 @@ class User(Base):
     username      = Column(String(64), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
     is_active     = Column(Boolean, nullable=False, default=True)
+    is_admin      = Column(Boolean, nullable=False, default=False)   # acceso al área /admin
     token_version = Column(Integer, nullable=False, default=0)
     created_at    = Column(DateTime(timezone=True), server_default=func.now())
     last_login    = Column(DateTime(timezone=True), nullable=True)
+
+
+class UserAISettings(Base):
+    """Configuración de IA por usuario: proveedor activo + API keys propias
+    (cifradas en reposo con crypto_box / Fernet). Una fila por usuario.
+
+    Las columnas *_key_enc guardan el token cifrado, nunca la key en claro; se
+    descifran solo en el worker/endpoint al momento de usarlas y NUNCA se
+    devuelven al frontend (la UI solo ve una máscara '••••last4')."""
+    __tablename__ = "user_ai_settings"
+
+    user_id         = Column(Integer, primary_key=True, index=True)  # FK lógica a users.id (1:1)
+    provider        = Column(String(16), nullable=False, default="gemini")  # gemini|claude|openai
+    gemini_key_enc  = Column(Text, nullable=True)
+    gemini_model    = Column(String(64), nullable=True)
+    anthropic_key_enc = Column(Text, nullable=True)
+    claude_model    = Column(String(64), nullable=True)
+    openai_key_enc  = Column(Text, nullable=True)
+    openai_model    = Column(String(64), nullable=True)
+    openai_base_url = Column(String(256), nullable=True)
+    updated_at      = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

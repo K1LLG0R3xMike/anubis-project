@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anubis Admin</title>
+<style>
+:root {
+  --bg: #0a0a0f; --card: #13131c; --border: #262636; --text: #e4e4f0;
+  --muted: #8a8aa3; --accent: #9aa8ff; --err: #fb923c; --ok: #4ade80;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 14px; line-height: 1.5;
+}
+.hidden { display: none !important; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 16px; }
+.card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 12px; padding: 18px; margin-bottom: 16px;
+}
+h1 { font-size: 18px; margin: 0; color: var(--accent); }
+h2 { font-size: 15px; margin: 0 0 12px; }
+label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+input[type=text], input[type=password] {
+  width: 100%; padding: 9px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; font: inherit;
+}
+input:focus { outline: 1px solid var(--accent); }
+button {
+  background: var(--accent); color: #0a0a0f; border: 0; border-radius: 8px;
+  padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer;
+}
+button:disabled { opacity: .5; cursor: default; }
+button.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+button.small { padding: 4px 8px; font-size: 12px; margin: 2px 2px 2px 0; }
+button.danger { background: transparent; color: var(--err); border: 1px solid var(--err); }
+.login { max-width: 380px; margin: 12vh auto 0; }
+.field { margin-bottom: 12px; }
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.row .field { flex: 1 1 180px; margin-bottom: 0; }
+.check { display: flex; align-items: center; gap: 6px; padding-bottom: 9px; color: var(--text); font-size: 13px; margin: 0; }
+.msg { margin-top: 10px; min-height: 1.4em; font-size: 13px; }
+.msg.err { color: var(--err); }
+.msg.ok { color: var(--ok); }
+header.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.who { color: var(--muted); font-size: 13px; margin-right: 10px; }
+.tablewrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; }
+td.actions { white-space: normal; }
+.badge {
+  display: inline-block; font-size: 10px; padding: 1px 6px; margin-left: 6px;
+  border-radius: 999px; background: var(--accent); color: #0a0a0f; font-weight: 700;
+}
+.st-on { color: var(--ok); }
+.st-off { color: var(--err); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <section id="loginView" class="hidden">
+    <div class="card login">
+      <h1>Anubis · Admin</h1>
+      <form id="loginForm" autocomplete="off" style="margin-top:16px">
+        <div class="field"><label for="lUser">Usuario</label><input type="text" id="lUser" required autocomplete="username"></div>
+        <div class="field"><label for="lPass">Contraseña</label><input type="password" id="lPass" required autocomplete="current-password"></div>
+        <button type="submit" id="lBtn">Entrar</button>
+        <div class="msg err" id="loginMsg"></div>
+      </form>
+    </div>
+  </section>
+
+  <section id="panelView" class="hidden">
+    <header class="top">
+      <h1>Anubis · Administración de usuarios</h1>
+      <div><span class="who" id="whoami"></span><button class="ghost" id="logoutBtn" type="button">Salir</button></div>
+    </header>
+
+    <div class="card">
+      <h2>Crear usuario</h2>
+      <form id="createForm" autocomplete="off">
+        <div class="row">
+          <div class="field"><label for="cUser">Usuario</label><input type="text" id="cUser" required autocomplete="off"></div>
+          <div class="field"><label for="cPass">Contraseña (mínimo 12 caracteres)</label><input type="password" id="cPass" required autocomplete="new-password"></div>
+          <label class="check"><input type="checkbox" id="cAdmin"> ¿admin?</label>
+          <button type="submit" id="cBtn">Crear</button>
+        </div>
+      </form>
+      <div class="msg" id="panelMsg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Usuarios</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Usuario</th><th>ID</th><th>Estado</th><th>Creado</th><th>Último acceso</th><th>Acciones</th></tr></thead>
+          <tbody id="usersBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+</div>
+<script>
+'use strict';
+const API = 'http://127.0.0.1:8000';
+const TOKEN_KEY = 'anubis_admin_token';
+
+let me = null;
+
+const $ = (id) => document.getElementById(id);
+
+function getToken() { try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
+function setToken(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* ignore */ } }
+function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ } }
+
+function fmtDate(s) {
+  if (!s) return '—';
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? '—' : d.toLocaleString();
+}
+
+function setMsg(el, text, kind) {
+  el.textContent = text || '';
+  el.className = 'msg' + (kind ? ' ' + kind : '');
+}
+
+function show(view) {
+  $('loginView').classList.toggle('hidden', view !== 'login');
+  $('panelView').classList.toggle('hidden', view !== 'panel');
+}
+
+function showLogin(message) {
+  clearToken();
+  me = null;
+  $('usersBody').textContent = '';
+  setMsg($('loginMsg'), message || '', 'err');
+  show('login');
+}
+
+function errDetail(data, fallback) {
+  if (data && typeof data.detail === 'string') return data.detail;
+  if (data && Array.isArray(data.detail)) {
+    return data.detail.map((d) => (d && d.msg) ? d.msg : String(d)).join('; ');
+  }
+  return fallback;
+}
+
+class AuthExpired extends Error {}
+
+// Authenticated request. Throws AuthExpired on 401, Error(detail) on other failures.
+async function api(path, method, body) {
+  const headers = { 'Authorization': 'Bearer ' + (getToken() || '') };
+  const opts = { method: method || 'GET', headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(API + path, opts);
+  } catch (e) {
+    throw new Error('No se pudo conectar con el backend');
+  }
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* no body */ }
+  if (res.status === 401) throw new AuthExpired('401');
+  if (!res.ok) throw new Error(errDetail(data, 'Error ' + res.status));
+  return data;
+}
+
+async function loadMe() {
+  const data = await api('/auth/me', 'GET');
+  return data;
+}
+
+async function enterPanel() {
+  $('whoami').textContent = me.username;
+  setMsg($('panelMsg'), '');
+  show('panel');
+  await loadUsers();
+}
+
+function handleErr(e, msgEl) {
+  if (e instanceof AuthExpired) {
+    showLogin('Sesión expirada o inválida');
+    return;
+  }
+  setMsg(msgEl, e.message, 'err');
+}
+
+function mkBtn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'small ' + cls;
+  b.textContent = label;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+async function runAction(fn, okText) {
+  const msg = $('panelMsg');
+  try {
+    const r = await fn();
+    await loadUsers();
+    setMsg(msg, (r && r.message) ? r.message : okText, 'ok');
+  } catch (e) {
+    handleErr(e, msg);
+  }
+}
+
+function td(text) {
+  const c = document.createElement('td');
+  c.textContent = text;
+  return c;
+}
+
+function renderUsers(users) {
+  const body = $('usersBody');
+  body.textContent = '';
+  users.forEach((u) => {
+    const tr = document.createElement('tr');
+    const isSelf = me && u.id === me.id;
+
+    const tdName = document.createElement('td');
+    tdName.appendChild(document.createTextNode(String(u.username)));
+    if (u.is_admin) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = 'ADMIN';
+      tdName.appendChild(b);
+    }
+    tr.appendChild(tdName);
+    tr.appendChild(td(String(u.id)));
+
+    const tdSt = document.createElement('td');
+    tdSt.textContent = u.is_active ? 'activo' : 'DESHABILITADO';
+    tdSt.className = u.is_active ? 'st-on' : 'st-off';
+    tr.appendChild(tdSt);
+
+    tr.appendChild(td(fmtDate(u.created_at)));
+    tr.appendChild(td(fmtDate(u.last_login)));
+
+    const tdAct = document.createElement('td');
+    tdAct.className = 'actions';
+    const uid = encodeURIComponent(u.id);
+
+    if (!isSelf) {
+      tdAct.appendChild(mkBtn(u.is_active ? 'Desactivar' : 'Activar', 'ghost', () =>
+        runAction(() => api('/admin/users/' + uid, 'PATCH', { is_active: !u.is_active }),
+          'Usuario ' + (u.is_active ? 'desactivado' : 'activado'))));
+      tdAct.appendChild(mkBtn(u.is_admin ? 'Quitar admin' : 'Hacer admin', 'ghost', () =>
+        runAction(() => api('/admin/users/' + uid, 'PATCH', { is_admin: !u.is_admin }),
+          u.is_admin ? 'Admin retirado' : 'Usuario ahora es admin')));
+    }
+    tdAct.appendChild(mkBtn('Reset password', 'ghost', () => {
+      const pw = window.prompt('Nueva contraseña para ' + u.username + ' (mínimo 12 caracteres):');
+      if (pw === null || pw === '') return;
+      runAction(() => api('/admin/users/' + uid + '/reset-password', 'POST', { new_password: pw }),
+        'Contraseña restablecida');
+    }));
+    if (!isSelf) {
+      tdAct.appendChild(mkBtn('Borrar', 'danger', () => {
+        if (!window.confirm('¿Borrar al usuario "' + u.username + '"? Esta acción no se puede deshacer.')) return;
+        runAction(() => api('/admin/users/' + uid, 'DELETE'), 'Usuario borrado');
+      }));
+    }
+    tr.appendChild(tdAct);
+    body.appendChild(tr);
+  });
+}
+
+async function loadUsers() {
+  try {
+    const users = await api('/admin/users', 'GET');
+    renderUsers(Array.isArray(users) ? users : []);
+  } catch (e) {
+    handleErr(e, $('panelMsg'));
+  }
+}
+
+$('loginForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const msg = $('loginMsg');
+  const btn = $('lBtn');
+  setMsg(msg, '');
+  btn.disabled = true;
+  try {
+    let res;
+    try {
+      res = await fetch(API + '/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: $('lUser').value, password: $('lPass').value })
+      });
+    } catch (e) {
+      setMsg(msg, 'No se pudo conectar con el backend', 'err');
+      return;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* no body */ }
+    if (res.status === 401) { setMsg(msg, 'Credenciales incorrectas', 'err'); return; }
+    if (res.status === 429) { setMsg(msg, errDetail(data, 'Demasiados intentos'), 'err'); return; }
+    if (!res.ok || !data || !data.token) { setMsg(msg, errDetail(data, 'Error ' + res.status), 'err'); return; }
+
+    setToken(data.token);
+    try {
+      me = await loadMe();
+    } catch (e) {
+      showLogin(e instanceof AuthExpired ? 'Sesión inválida' : e.message);
+      return;
+    }
+    if (me.is_admin !== true) {
+      showLogin('Esta cuenta no es administrador');
+      return;
+    }
+    $('lPass').value = '';
+    await enterPanel();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('createForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const msg = $('panelMsg');
+  const btn = $('cBtn');
+  btn.disabled = true;
+  try {
+    await api('/admin/users', 'POST', {
+      username: $('cUser').value.trim(),
+      password: $('cPass').value,
+      is_admin: $('cAdmin').checked
+    });
+    $('createForm').reset();
+    await loadUsers();
+    setMsg(msg, 'Usuario creado', 'ok');
+  } catch (e) {
+    handleErr(e, msg);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('logoutBtn').addEventListener('click', () => showLogin(''));
+
+(async function init() {
+  if (!getToken()) { show('login'); return; }
+  try {
+    me = await loadMe();
+    if (me && me.is_admin === true) { await enterPanel(); return; }
+    showLogin('');
+  } catch (e) {
+    showLogin('');
+  }
+})();
+</script>
+</body>
+</html>

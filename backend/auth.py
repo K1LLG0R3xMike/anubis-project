@@ -101,7 +101,7 @@ def _user_from_token(token: str):
         user = db.get(models.User, payload["uid"])
         if not user or not user.is_active or user.username != payload["sub"] or user.token_version != payload["ver"]:
             return None
-        return {"id": user.id, "username": user.username}
+        return {"id": user.id, "username": user.username, "is_admin": bool(user.is_admin)}
     finally:
         db.close()
 
@@ -128,9 +128,28 @@ def bootstrap_admin() -> None:
                   "crea uno con `python manage_users.py create <usuario>`.")
             return
         validate_new_password(config.ADMIN_PASSWORD)
-        db.add(models.User(username=config.ADMIN_USER, password_hash=hash_password(config.ADMIN_PASSWORD)))
+        db.add(models.User(username=config.ADMIN_USER,
+                           password_hash=hash_password(config.ADMIN_PASSWORD),
+                           is_admin=True))
         db.commit()
-        print(f"[auth] Usuario inicial '{config.ADMIN_USER}' creado desde backend/.env")
+        print(f"[auth] Usuario inicial '{config.ADMIN_USER}' (admin) creado desde backend/.env")
+    finally:
+        db.close()
+
+
+def ensure_owner_is_admin() -> None:
+    """Marca como admin la cuenta dueña (ANUBIS_ADMIN_USER) si existe y aún no lo
+    es. Para promover cuentas creadas antes de existir la columna is_admin.
+    Idempotente; no crea usuarios ni toca a los demás."""
+    if not config.ADMIN_USER:
+        return
+    db = database.SessionLocal()
+    try:
+        user = db.query(models.User).filter(models.User.username == config.ADMIN_USER).first()
+        if user and not user.is_admin:
+            user.is_admin = True
+            db.commit()
+            print(f"[auth] Cuenta '{config.ADMIN_USER}' promovida a admin.")
     finally:
         db.close()
 
@@ -222,5 +241,17 @@ class AuthMiddleware:
 
 
 def current_user(request) -> dict:
-    """Usuario autenticado de la petición (lo deja AuthMiddleware)."""
+    """Usuario autenticado de la petición (lo deja AuthMiddleware).
+    Dict: {"id", "username", "is_admin"}."""
     return request.state.user
+
+
+def require_admin(request) -> dict:
+    """Exige que el usuario autenticado sea admin. A los NO-admin les devuelve
+    404 (no 403) para no revelar que la ruta /admin existe. Devuelve el dict
+    del usuario si es admin."""
+    from fastapi import HTTPException
+    user = getattr(getattr(request, "state", None), "user", None)
+    if not user or not user.get("is_admin"):
+        raise HTTPException(status_code=404, detail="Not Found")
+    return user

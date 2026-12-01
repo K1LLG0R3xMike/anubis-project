@@ -8,6 +8,7 @@ Supported providers (swap by changing AI_PROVIDER in .env):
   - openai   — openai SDK     (pip install openai)
 """
 import sys, os, json, re
+from dataclasses import dataclass, field
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config  # noqa: E402,F401 — carga backend/.env antes de leer las variables
 
@@ -20,6 +21,46 @@ OPENAI_KEY   = os.getenv("OPENAI_API_KEY", "")
 # Set GEMINI_API_KEY for the primary key, then GEMINI_API_KEY_2, GEMINI_API_KEY_3, etc.
 _GEMINI_KEYS = [v for k, v in sorted(os.environ.items())
                 if k.startswith("GEMINI_API_KEY") and v.strip()]
+
+
+# ── Config de IA resoluble por usuario ────────────────────────────────────────
+# Las llamadas al LLM se parametrizan con un AIConfig (claves ya en claro). Los
+# call-sites obtienen el AIConfig del usuario que actúa (ver ai_config.py); si no
+# se pasa ninguno, se usa env_config() — las keys del .env (compat retro).
+
+@dataclass
+class AIConfig:
+    provider: str = "gemini"          # gemini | claude | openai
+    gemini_keys: list = field(default_factory=list)  # varias → fallback de cuota
+    gemini_model: str = "gemini-2.5-flash"
+    claude_key: str = ""
+    claude_model: str = "claude-sonnet-4-6"
+    openai_key: str = ""
+    openai_model: str = "gpt-4o"
+    openai_base_url: str = ""
+    source: str = "env"               # 'user' | 'env' — solo para auditoría/log
+
+    def has_usable_key(self) -> bool:
+        if self.provider == "claude":
+            return bool(self.claude_key)
+        if self.provider == "openai":
+            return bool(self.openai_key)
+        return bool(self.gemini_keys)   # gemini (default)
+
+
+def env_config() -> "AIConfig":
+    """AIConfig a partir de las variables del .env (comportamiento histórico)."""
+    return AIConfig(
+        provider=AI_PROVIDER,
+        gemini_keys=list(_GEMINI_KEYS),
+        gemini_model=GEMINI_MODEL,
+        claude_key=CLAUDE_KEY,
+        claude_model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-6"),
+        openai_key=OPENAI_KEY,
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-4o"),
+        openai_base_url=os.getenv("OPENAI_BASE_URL", ""),
+        source="env",
+    )
 
 
 # ── Prompt builder ────────────────────────────────────────────────────────────
@@ -185,14 +226,14 @@ IMPORTANTE: Responde ÚNICAMENTE con el informe en Markdown. Sin texto adicional
 
 # ── Provider adapters ─────────────────────────────────────────────────────────
 
-def _call_gemini(prompt: str) -> str:
+def _call_gemini(prompt: str, cfg: AIConfig) -> str:
     from google import genai
     last_err = None
-    for key in _GEMINI_KEYS:
+    for key in cfg.gemini_keys:
         try:
             client = genai.Client(api_key=key)
             response = client.models.generate_content(
-                model=GEMINI_MODEL,
+                model=cfg.gemini_model,
                 contents=prompt,
             )
             return response.text
@@ -202,53 +243,70 @@ def _call_gemini(prompt: str) -> str:
     raise last_err or RuntimeError("No Gemini API keys configured")
 
 
-def _call_claude(prompt: str) -> str:
+def _call_claude(prompt: str, cfg: AIConfig) -> str:
     import anthropic
-    client = anthropic.Anthropic(api_key=CLAUDE_KEY)
+    client = anthropic.Anthropic(api_key=cfg.claude_key)
     response = client.messages.create(
-        model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-6"),
+        model=cfg.claude_model,
         max_tokens=8192,
         messages=[{"role": "user", "content": prompt}],
     )
     return response.content[0].text
 
 
-def _call_openai(prompt: str) -> str:
+def _call_openai(prompt: str, cfg: AIConfig) -> str:
     from openai import OpenAI
     # base_url configurable: permite apuntar a cualquier endpoint compatible con
     # OpenAI (Ollama, LM Studio, vLLM, un proxy...). Vacío = API oficial de OpenAI.
     #   Ollama Cloud:  OPENAI_BASE_URL=https://ollama.com/v1
     #   Ollama local:  OPENAI_BASE_URL=http://localhost:11434/v1  (api_key cualquiera)
-    base_url = os.getenv("OPENAI_BASE_URL") or None
-    client = OpenAI(api_key=OPENAI_KEY, base_url=base_url)
+    base_url = cfg.openai_base_url or None
+    client = OpenAI(api_key=cfg.openai_key, base_url=base_url)
     response = client.chat.completions.create(
-        model=os.getenv("OPENAI_MODEL", "gpt-4o"),
+        model=cfg.openai_model,
         messages=[{"role": "user", "content": prompt}],
     )
     return response.choices[0].message.content
 
 
-def _call_ai(prompt: str) -> str:
-    if AI_PROVIDER == "claude":
-        return _call_claude(prompt)
-    elif AI_PROVIDER == "openai":
-        return _call_openai(prompt)
+def _call_ai(prompt: str, cfg: AIConfig = None) -> str:
+    """Llama al proveedor del AIConfig. Sin cfg → usa las keys del .env (compat)."""
+    if cfg is None:
+        cfg = env_config()
+    if not cfg.has_usable_key():
+        raise RuntimeError("Sin API key de IA configurada para el proveedor '%s'." % cfg.provider)
+    if cfg.provider == "claude":
+        return _call_claude(prompt, cfg)
+    elif cfg.provider == "openai":
+        return _call_openai(prompt, cfg)
     else:
-        return _call_gemini(prompt)
+        return _call_gemini(prompt, cfg)
+
+
+def validate(cfg: AIConfig):
+    """Comprueba que la key/proveedor del cfg funciona con una llamada mínima.
+    Devuelve (ok: bool, mensaje: str). No lanza: captura el error y lo resume."""
+    if not cfg.has_usable_key():
+        return False, f"No hay API key para el proveedor '{cfg.provider}'."
+    try:
+        out = _call_ai("Responde únicamente con la palabra: ok", cfg)
+        return True, f"Conexión correcta con {cfg.provider} ({(out or '').strip()[:40]})."
+    except Exception as e:
+        return False, f"Falló la llamada a {cfg.provider}: {str(e)[:200]}"
 
 
 # ── Public entry point ────────────────────────────────────────────────────────
 
-def analyze_report(report_type: str, snapshot: dict) -> dict:
+def analyze_report(report_type: str, snapshot: dict, cfg: AIConfig = None) -> dict:
     """
-    Call the configured AI provider and return the ai_content dict.
-    The AI generates a structured Markdown report stored in 'markdown_report'.
+    Call the AI provider (del AIConfig del usuario, o del .env si cfg=None) y
+    devuelve el dict ai_content con el informe Markdown en 'markdown_report'.
     Raises on API errors — caller should handle.
     """
     from datetime import datetime, timezone
 
     prompt = _build_prompt(report_type, snapshot)
-    raw    = _call_ai(prompt)
+    raw    = _call_ai(prompt, cfg)
 
     # Clean any accidental code fences the model may add
     raw = raw.strip()

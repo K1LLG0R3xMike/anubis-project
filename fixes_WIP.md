@@ -66,4 +66,8 @@
   - validate_scope() (compuerta de autorización) está bien implementado y es la primera operación de cada run, tal como se documenta.
   - attack_planner.py (DAG, resolución de capabilities, priority_score): fiel al README, sin sorpresas.
   - Solo discrepancias menores de documentación: el canal Redis del vector agent es anubis:vector:run:{id}, no anubis:vector:{id} como dice el README.
-  - Hay código muerto/vestigial: run_scan_task en celery_app.py sin usar, cómputo desechado en AttackDashboard.jsx:99-112, ref wsRef muerta en LiveTerminal.jsx.
+  - [LIMPIO 2026-11-30] Código muerto/vestigial retirado: run_scan_task en celery_app.py ya no existe
+    (se fue con el refactor de colas); el cómputo desechado de AttackDashboard.jsx desapareció al
+    reescribir el dashboard; y la ref wsRef (write-only, nunca se leía — el cleanup usa el closure `ws`)
+    se quitó de LiveTerminal.jsx. Nota aparte: queda un warning de eslint preexistente en LiveTerminal
+    (set-state-in-effect al limpiar runId) — intencional, no es bug, no se toca.
