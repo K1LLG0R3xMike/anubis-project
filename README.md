@@ -19,8 +19,8 @@ Plataforma de orquestación de escaneos de seguridad web con análisis IA. Gesti
 11. [Generación de Reportes](#generación-de-reportes)
 12. [Modo Ataque — UI](#modo-ataque--ui)
 13. [Anubis Attack — Arquitectura del Módulo de Explotación](#anubis-attack--arquitectura-del-módulo-de-explotación)
-    - [Agente de Vectores IA](#7-agente-de-vectores-ia-vector_agentpy)
-14. [Seguridad — Fase 0](#seguridad--fase-0) · [Fase 1](#seguridad--fase-1) · [Fase 2](#seguridad--fase-2-en-curso-aislamiento-del-vector-agent)
+    - [Agente de Vectores IA (el motor de ejecución)](#4-agente-de-vectores-ia-vector_agentpy--el-motor-de-ejecución)
+14. [Seguridad — Fase 0](#seguridad--fase-0) · [Fase 1](#seguridad--fase-1) · [Fase 2](#seguridad--fase-2-aislamiento-del-vector-agent-integrado)
 15. [Limitaciones Conocidas](#limitaciones-conocidas)
 
 ---
@@ -53,11 +53,13 @@ AnubisProject/
 │   ├── tasks.py                        # Tareas Celery: escaneos + análisis IA
 │   ├── celery_app.py                   # Config Celery + Beat scheduler
 │   ├── scan_modules.py                 # Auto-descubrimiento de módulos (ver "Scan Engine")
-│   ├── attack_models.py                # Modelos SQLAlchemy de Anubis Attack (AuthorizedTarget, AttackRun, AttackResult)
-│   ├── attack_schemas.py               # Schemas Pydantic del DAG de ataque (AttackNode, AttackPlan)
-│   ├── attack_planner.py               # Motor de reglas N:M + constructor del DAG
-│   ├── attack_orchestrator.py          # Tarea Celery de ejecución + compuerta de autorización
-│   ├── vector_agent.py                 # Agente de Vectores IA (ver sección dedicada)
+│   ├── attack_models.py                # Modelos SQLAlchemy de Attack (AuthorizedTarget, AgentCommandAudit)
+│   ├── attack_schemas.py               # Schemas Pydantic de authorized_targets + intrusividad
+│   ├── attack_authz.py                 # Autorización de scope (resolve_authorization, parse_allowed_modules)
+│   ├── command_policy.py               # Validador por argv con allowlist de flags (fail-closed)
+│   ├── sandbox_exec.py                 # Runner bubblewrap (ejecuta cada comando del agente aislado)
+│   ├── sandbox_preflight.py            # Comprueba que el sandbox está montado antes de ejecutar
+│   ├── vector_agent.py                 # Agente de Vectores IA — el motor de ejecución (ver sección dedicada)
 │   ├── templates/
 │   │   └── index.html
 │   ├── requirements.txt
@@ -73,9 +75,7 @@ AnubisProject/
 │   │   │   └── ModeContext.jsx         # Contexto global: modo scan/attack
 │   │   ├── components/
 │   │   │   ├── Layout.jsx              # Sidebar + header + bottom nav con switch de modo
-│   │   │   ├── AttackPlanViewer.jsx    # Nodos DAG con estado en tiempo real
-│   │   │   ├── LiveTerminal.jsx        # Terminal WebSocket streaming logs Celery
-│   │   │   ├── EvidenceGallery.jsx     # Grid de evidencias capturadas
+│   │   │   ├── LiveTerminal.jsx        # Terminal WebSocket streaming logs del Vector Agent
 │   │   │   └── CeleryMonitorPanel.jsx  # Panel de estado de workers (ver sección "Sistema")
 │   │   └── pages/
 │   │       ├── Login.jsx
@@ -96,13 +96,6 @@ AnubisProject/
 ├── deploy/                             # Instalación en máquina nueva (ver "Servicios Requeridos")
 │   ├── install.sh                      # Crea venvs, corre npm install, genera servicios systemd
 │   └── systemd/                        # Templates de los 6 servicios systemd --user
-│
-├── attack_scripts/                     # ⚠️ No existe todavía en disco — módulos de explotación
-│                                        # con contrato fijo (ver "Scripts de Ataque"). Sin scripts
-│                                        # implementados: header_exploits.py (único que llegó a
-│                                        # escribirse) se eliminó 2026-07-06 — el foco pasó al
-│                                        # Vector Agent IA (backend/vector_agent.py), que ejecuta
-│                                        # comandos directo en vez de depender de un script fijo.
 │
 ├── scripts/                            # Módulos de escaneo completo (todos los targets)
 │   ├── waf.py
@@ -132,14 +125,15 @@ AnubisProject/
 │   ├── fuzz_dirb/
 │   ├── fuzz_gobuster/
 │   ├── attack/                         # Evidencias de Anubis Attack (screenshots, JSON dumps)
-│   ├── api/ · fuzzing/ · nmap/         # Placeholders sin uso todavía (solo .gitkeep)
-│   └── sitios.txt                      # Leído por owasp.py (TARGETS_FILE) — copia independiente
-│                                        # del sitios.txt de la raíz, puede desincronizarse de ella
+│   └── api/ · fuzzing/ · nmap/         # Placeholders sin uso todavía (solo .gitkeep)
 │
 ├── Pruebas Hardening OpenClaw.docx     # Plantilla Word para generación de reportes DOCX
-├── logs/
-└── sitios.txt
+└── logs/
 ```
+
+> **Fuente de targets**: la lista de targets vive **solo en la BD** (tabla
+> `targets`). El antiguo `sitios.txt` se eliminó; los scripts de escaneo leen los
+> targets con `config.get_all_target_urls()`.
 
 ---
 
@@ -158,8 +152,8 @@ O vía systemd (recomendado):
 ```bash
 systemctl --user start anubis-backend
 systemctl --user start anubis-celery          # light + beat
-systemctl --user start anubis-celery-heavy    # heavy
-systemctl --user start anubis-celery-attack   # attack
+systemctl --user start anubis-celery-heavy    # heavy (ZAP, nikto, Vector Agent IA)
+systemctl --user start anubis-celery-beat     # scheduler
 ```
 
 ### Endpoints Completos
@@ -184,7 +178,7 @@ Todas las rutas salvo `/login` exigen `Authorization: Bearer <jwt>` (WebSockets:
 | `POST` | `/targets/` | `{name, url}` | Crea un target |
 | `DELETE` | `/targets/{id}` | — | Elimina un target (cascade delete, ver nota) |
 
-> **Cascade delete**: al borrar un target se limpian en cascada sus `Finding`, `VectorRun`, `AiAttackPlan` y `AttackRun`/`AttackResult` asociados. Los `Schedule` que incluyen ese target junto con otros solo pierden la referencia (no se borran); si el target era el único del schedule, el schedule se elimina. Antes de este fix (2026-07-02) quedaban registros huérfanos apuntando a un `target_id` inexistente.
+> **Cascade delete**: al borrar un target se limpian en cascada sus `Finding`, `VectorRun` y `AiAttackPlan` asociados. Los `Schedule` que incluyen ese target junto con otros solo pierden la referencia (no se borran); si el target era el único del schedule, el schedule se elimina. Antes de este fix (2026-07-02) quedaban registros huérfanos apuntando a un `target_id` inexistente.
 
 #### Escaneos (lanzan tarea Celery)
 
@@ -245,7 +239,7 @@ Valores de `repeat`: `"once"`, `"daily"`, `"weekly"`, `"monthly"`
 |--------|------|-------------|
 | `GET` | `/system/celery-status` | Estado en vivo de los workers Celery: por cada hostname (`light@`, `heavy@`, `attack@`) devuelve si está online, sus tareas activas (con `elapsed_seconds`) y las reservadas/en espera. Usa `celery_app.control.inspect()` con timeout de 2s. |
 | `POST` | `/system/celery/kill-all` | Revoca (SIGKILL) todas las tareas activas/en cola de todas las colas y las purga del broker. Además mata por patrón los procesos huérfanos de `dirb`/`gobuster`/`nikto`/`kiterunner` y los wrappers `script_induvidual/*.py`, que un `revoke` normal no alcanza porque corren como nietos del worker (ver nota de `fuzz_dirb` más abajo). No toca el daemon de ZAP. |
-| `POST` | `/system/celery/restart-workers` | Reinicia los servicios systemd `anubis-celery` (light), `anubis-celery-heavy` y `anubis-celery-attack`. No toca `beat` ni el daemon de ZAP. |
+| `POST` | `/system/celery/restart-workers` | Reinicia los servicios systemd `anubis-celery` (light) y `anubis-celery-heavy`. No toca `beat` ni el daemon de ZAP. |
 | `WS` | `/ws/scan/{module}/{target_id}` | Streaming en vivo de un escaneo individual: suscribe al canal Redis `anubis:scan:{module}:{target_id}` (mismo canal que publica `_stream_subprocess` en `tasks.py`) y reenvía cada línea al frontend. Se cierra solo al ver `[DONE]` o `[ERROR]` en el mensaje. |
 
 Consumido por el panel **Estado de Workers** (`frontend/src/components/CeleryMonitorPanel.jsx`) en `Targets`, junto a la lista de targets — **siempre visible** (antes solo aparecía tras lanzar un escaneo). Hace polling cada 3s. Debajo del header incluye los botones **Matar tareas** y **Reiniciar workers**, cada uno con confirmación antes de ejecutar.
@@ -281,12 +275,11 @@ Sin control, lanzar múltiples escaneos desde el frontend (o vía API) encolaba 
 
 | Cola | Módulos | Concurrencia recomendada | Servicio systemd |
 |------|---------|--------------------------|-------------------|
-| `heavy` | `zap`, `nikto`, `vector_agent` | 2 (slot 1 para ZAP/Nikto, slot 2 libre para vector agent tasks) | `anubis-celery-heavy.service` |
+| `heavy` | `zap`, `nikto`, `vector_agent` (Vector Agent IA) | **1 recomendado** (ZAP/Nikto son pesados; evita solaparlos) | `anubis-celery-heavy.service` |
 | `light` | `waf`, `whatweb`, `headers`, `certs` | 2 (worker general) | `anubis-celery.service` (`--queues=light,beat`) |
-| `attack` | `execute_attack_run` (orquestación DAG de Anubis Attack) | 2 | `anubis-celery-attack.service` |
 | `beat` | `check_and_run_schedules` | — | `anubis-celery.service` |
 
-> **Nota**: la cola `attack` existió en el código (`queue="attack"` en `main.py`) antes de tener un worker dedicado — hasta 2026-06-30 ningún proceso la consumía y los attack runs se quedaban en `planned` indefinidamente. El servicio `anubis-celery-attack.service` resuelve esto.
+> **Nota**: la cola `attack` (ejecutor DAG) se **eliminó** junto con ese subsistema. El Vector Agent IA (`run_vector_agent_task`) corre en la cola `heavy`. Para no solapar ZAP y nikto en equipos con poca RAM, arranca el worker heavy con `--concurrency=1`.
 
 El worker general corre con `worker_concurrency=2`. Para ejecución estrictamente serial de escaneos pesados, arrancar un segundo worker dedicado:
 
@@ -355,7 +348,7 @@ El logo de la cabecera es un **switch de modo**. Al hacer clic:
 |-----------|-------------|------------|---------------|
 | `/login` | — | `Login.jsx` | Login. Credenciales definidas en `backend/.env` (ver [Autenticación](#autenticación)) |
 | `/dashboard` | `/attack/dashboard` | `Dashboard.jsx` / `AttackDashboard.jsx` | KPIs, targets, hallazgos |
-| `/targets` | `/attack/targets` | `Targets.jsx` / `AttackTargets.jsx` | CRUD targets, escaneo por módulo (lista auto-detectada vía `/system/scan-modules`), subida de scripts, monitor de workers Celery siempre visible junto a la lista. `AttackTargets.jsx` (1169 líneas, la página Attack más grande) además embebe `AttackPlanViewer`, `LiveTerminal`, `EvidenceGallery` y `CeleryMonitorPanel` con tema rojo |
+| `/targets` | `/attack/targets` | `Targets.jsx` / `AttackTargets.jsx` | CRUD targets, escaneo por módulo (lista auto-detectada vía `/system/scan-modules`), subida de scripts, monitor de workers Celery siempre visible junto a la lista. `AttackTargets.jsx` (la página Attack más grande) además embebe el plan IA, la ejecución de vectores, `LiveTerminal` y `CeleryMonitorPanel` con tema rojo |
 | `/findings` | `/attack/findings` | `Findings.jsx` / `AttackFindings.jsx` | Findings por target y módulo con severidad. ZAP, Nikto y los módulos genéricos colapsan Low/Informational detrás de un botón "Ver N hallazgos...", mostrando por defecto solo Medium/High/Critical. `AttackFindings.jsx` lista además los `vector_runs` ejecutados, con badge de modo (`quick`/`full`) |
 | `/historical` | `/attack/historical` | `Historical.jsx` / `AttackHistorical.jsx` | Timeline histórico, comparación antes/después |
 | `/schedule` | `/attack/schedule` | `Schedule.jsx` / `AttackSchedule.jsx` | Calendario, schedules recurrentes multi-módulo |
@@ -379,7 +372,7 @@ Las rutas Attack no son alias de las Scan: son componentes independientes en `fr
 
 Cada script sigue el mismo patrón:
 
-1. Lee targets de `sitios.txt` o recibe URL por argumento
+1. Lee los targets de la BD (`config.get_all_target_urls()`, escaneo total) o recibe la URL por argumento (escaneo individual)
 2. Ejecuta herramienta externa vía `subprocess`
 3. Guarda JSON en `/reports/{módulo}/{target_name}.json`
 4. Llama a `db_findings.save_findings(target_id, module, findings_list)`
@@ -533,11 +526,16 @@ open(sys.argv[2],"w").write(s)' backend/.env.example backend/.env && chmod 600 b
 | `ANUBIS_LOGIN_MAX_FAILURES` / `ANUBIS_LOGIN_WINDOW_SECONDS` | No (`5` / `300`) | Rate limit del login por IP |
 | `ANUBIS_CORS_ORIGINS` | No (`http://localhost:5173,http://127.0.0.1:5173`) | Orígenes del frontend autorizados |
 | `VITE_API_URL` (en `frontend/.env`) | No (`http://127.0.0.1:8000`) | URL del backend para el frontend |
-| `ZAP_API_KEY` | Sí para el módulo ZAP | Key con la que `owasp.py` arranca y consulta el daemon de ZAP (cualquier valor aleatorio) |
+| `ZAP_API_KEY` | Sí para el módulo ZAP | Key **local** con la que `owasp.py` arranca y consulta el daemon de ZAP (un secreto que tú inventas, no se paga) |
+| `ZAP_PATH` | No (`zaproxy`) | Launcher de ZAP. En **Arch/CachyOS** debe ser `/usr/share/zaproxy/zap.sh` (el wrapper `/usr/bin/zaproxy` no reenvía argumentos) |
+| `ZAP_MAX_HEAP` | No (`1024m`) | Tope de heap de la JVM de ZAP (`-Xmx`); evita que se dispare en equipos con poca RAM |
 | `ZAP_SESSION_DIR` | No (`~/.ZAP/session`) | Sesiones de ZAP |
 | `ANUBIS_HOME`, `ANUBIS_REPORTS_DIR`, `ANUBIS_LOGS_DIR`, `ANUBIS_DOCX_TEMPLATE` | No | Rutas; por defecto se derivan de la ubicación del repo |
 | `ANUBIS_ENABLE_SCRIPT_UPLOAD` | No (`false`) | Habilita `POST /upload-script` (ver [Seguridad](#seguridad--fase-0)) |
-| `AI_PROVIDER`, `GEMINI_API_KEY[_2,_3…]`, `GEMINI_MODEL`, `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | Según proveedor | Agente IA |
+| `ANUBIS_SANDBOX_MODE` | No (`required`) | Sandbox del Vector Agent: `required` (no ejecuta sin sandbox) o `disabled` (solo dev) |
+| `ANUBIS_AGENT_USER` | No (`anubis-agent`) | Usuario de sistema del sandbox |
+| `ANUBIS_ALLOW_LOOPBACK_SCAN` | No (`false`) | Permite escanear loopback en `/run-individual` (anti-SSRF; solo si lo necesitas) |
+| `AI_PROVIDER`, `GEMINI_API_KEY[_2,_3…]`, `GEMINI_MODEL`, `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` | Según proveedor | Agente IA. `OPENAI_BASE_URL` permite endpoints compatibles con OpenAI (Ollama, LM Studio…) |
 
 #### Crear la base de datos con la contraseña del `.env`
 
@@ -640,15 +638,14 @@ Clonar el repo NO configura Celery/Redis/systemd automáticamente — eso vive f
 ./deploy/install.sh
 ```
 
-El script crea el venv del backend, instala `backend/requirements.txt`, corre `npm install` en el frontend, genera `backend/.env` desde `backend/.env.example` con secretos aleatorios (falta crear la BD y añadir la API key de IA) y genera + habilita los 6 servicios `systemd --user` (`anubis-backend`, `anubis-frontend`, `anubis-celery`, `anubis-celery-heavy`, `anubis-celery-attack`, `anubis-celery-beat`) a partir de los templates en `deploy/systemd/`.
+El script crea el venv del backend, instala `backend/requirements.txt`, corre `npm install` en el frontend, genera `backend/.env` desde `backend/.env.example` con secretos aleatorios (falta crear la BD y añadir la API key de IA) y genera + habilita los 5 servicios `systemd --user` (`anubis-backend`, `anubis-frontend`, `anubis-celery`, `anubis-celery-heavy`, `anubis-celery-beat`) a partir de los templates en `deploy/systemd/`.
 
 ### Con systemd (recomendado)
 
 ```bash
 systemctl --user start anubis-backend          # FastAPI en puerto 8000
 systemctl --user start anubis-celery           # Worker cola light (waf, whatweb, headers, certs)
-systemctl --user start anubis-celery-heavy     # Worker cola heavy (zap, nikto, vector_agent)
-systemctl --user start anubis-celery-attack    # Worker cola attack (execute_attack_run)
+systemctl --user start anubis-celery-heavy     # Worker cola heavy (zap, nikto, Vector Agent IA)
 systemctl --user start anubis-celery-beat      # Scheduler — publica tasks.check_and_run_schedules cada 60s
 systemctl --user start anubis-frontend         # Vite dev server en puerto 5173
 ```
@@ -677,14 +674,31 @@ cd frontend && npm run dev
 
 ### Herramientas externas requeridas
 
+En Debian/Ubuntu:
 ```bash
 pip install wafw00f
 apt install whatweb nikto dirb gobuster
 apt install libreoffice-writer          # para conversión DOCX → PDF
-# OWASP ZAP: instalar con API activa en localhost:9090
-# testssl.sh: el comando invocado es `testssl` (no `testssl.sh`), debe estar en PATH
-# kiterunner: el comando invocado es `kr` (no `kiterunner`), debe estar en PATH
 ```
+
+En Arch/CachyOS (repos oficiales + AUR con `yay`):
+```bash
+sudo pacman -S zaproxy testssl.sh       # zap.sh y testssl.sh (oficiales)
+sudo ln -sf /usr/bin/testssl.sh /usr/local/bin/testssl   # el código llama 'testssl'
+yay -S wafw00f                          # AUR
+# kiterunner: binario precompilado en /usr/local/bin/kr (assetnote/kiterunner releases)
+```
+
+Notas importantes:
+- **OWASP ZAP** (gratis): el script lo arranca como demonio en `127.0.0.1:9090`
+  con tu `ZAP_API_KEY` (un secreto **local** que tú inventas, no se paga). ⚠️ En
+  **Arch/CachyOS** el wrapper `/usr/bin/zaproxy` **no reenvía argumentos**; hay que
+  apuntar `ZAP_PATH=/usr/share/zaproxy/zap.sh` en `.env` (ver Variables de Entorno).
+  El arranque está optimizado: Firefox headless, `-Xmx` tope de heap
+  (`ZAP_MAX_HEAP`, def. 1024m), `-silent` y menos escritura de sesión.
+- **testssl.sh**: el comando invocado es `testssl` (no `testssl.sh`) — debe estar en PATH.
+- **kiterunner**: el comando invocado es `kr` (no `kiterunner`) — en PATH (`/usr/local/bin/kr`),
+  usa la wordlist de `seclists` (`/usr/share/seclists/.../api-endpoints.txt`).
 
 ---
 
@@ -771,10 +785,26 @@ Se pueden configurar múltiples claves en `.env`: `GEMINI_API_KEY`, `GEMINI_API_
 ### Cambio de proveedor
 
 ```env
-AI_PROVIDER=claude    # requiere ANTHROPIC_API_KEY
-AI_PROVIDER=openai    # requiere OPENAI_API_KEY
-AI_PROVIDER=gemini    # default
+AI_PROVIDER=gemini    # default — requiere GEMINI_API_KEY
+AI_PROVIDER=claude    # requiere ANTHROPIC_API_KEY (+ opcional CLAUDE_MODEL)
+AI_PROVIDER=openai    # requiere OPENAI_API_KEY (+ opcional OPENAI_MODEL)
 ```
+
+El proveedor `openai` acepta `OPENAI_BASE_URL`, lo que permite usar **cualquier
+endpoint compatible con OpenAI** (Ollama, LM Studio, vLLM, un proxy…) además de
+la API oficial de OpenAI. Para **Ollama**:
+
+```env
+AI_PROVIDER=openai
+OPENAI_API_KEY=<tu_clave>              # Ollama Cloud; en local cualquier valor (p.ej. "ollama")
+OPENAI_BASE_URL=https://ollama.com/v1  # Ollama Cloud · local: http://localhost:11434/v1
+OPENAI_MODEL=gpt-oss:120b              # o el modelo que tengas (qwen3-coder, deepseek, llama3.1…)
+```
+
+> El `AI_PROVIDER` se lee al **arrancar** el proceso; tras cambiarlo en `.env`
+> hay que reiniciar el backend (para `/attack/ai-plan` y el análisis de reportes)
+> y el worker `heavy` (para el Vector Agent). El SDK `openai` debe estar instalado
+> (`pip install openai`, ya en `requirements.txt`).
 
 ---
 
@@ -802,7 +832,7 @@ Si el reporte no tiene `markdown_report` (análisis IA pendiente), el DOCX/PDF s
 
 ## Modo Ataque — UI
 
-> **Cambio de arquitectura (posterior a las actualizaciones 2026-06-17/18 de abajo, no hay commit puntual identificado)**: el "Attack Control Panel" completo — selector de target/intrusividad, autorizaciones, Launch/Abort, `AttackPlanViewer`, `LiveTerminal`, `EvidenceGallery` — **se movió de `AttackDashboard.jsx` a `AttackTargets.jsx`** (`/attack/targets`). Verificado por import: ninguno de esos tres componentes aparece en `AttackDashboard.jsx`; los cuatro (los tres + `CeleryMonitorPanel`) están únicamente en `AttackTargets.jsx`. Lo que queda documentado abajo como histórico (2026-06-17/18) describe funcionalidad que existe, pero hoy vive en la página de Targets, no en el Dashboard.
+> **Cambio de arquitectura (posterior a las actualizaciones 2026-06-17/18 de abajo, no hay commit puntual identificado)**: el "Attack Control Panel" completo — selector de target/intrusividad, autorizaciones, Launch/Abort, `AttackPlanViewer`, `LiveTerminal`, `EvidenceGallery` — **se movió de `AttackDashboard.jsx` a `AttackTargets.jsx`** (`/attack/targets`). Todo eso vive hoy en `AttackTargets.jsx`, no en el Dashboard. **Nota posterior**: al eliminar el subsistema DAG, `AttackPlanViewer` y `EvidenceGallery` se borraron; de aquellos controles solo quedan `LiveTerminal` y `CeleryMonitorPanel`, más el plan IA y la ejecución de vectores (Vector Agent).
 
 Accesible haciendo clic en el logo de Anubis en la cabecera, que navega de `/dashboard` a `/attack/dashboard` (ver "Sistema de Modos" en Frontend). Cambia toda la interfaz a un tema rojo.
 
@@ -818,15 +848,19 @@ Ya no tiene selector de target/intrusividad, gestión de autorizaciones, ni bot�
 
 ### `AttackTargets.jsx` (`/attack/targets`) — Attack Control Panel real
 
-Panel completo de pentesting:
-- Selector de target + nivel de intrusividad (`passive`/`active`/`exploitive`)
-- Gestión de autorizaciones: formulario que llama `POST /authorized-targets`, lista filtrable de vigentes
-- Botón **Launch** que llama `POST /attack/runs` y recibe el plan DAG construido
-- **AttackPlanViewer**: lista de nodos del DAG con estado en tiempo real, badges de intrusividad y retroalimentación de confianza
-- **LiveTerminal**: terminal WebSocket (`/ws/attack/{run_id}`) que hace streaming de los logs del orquestador vía Redis pub/sub
-- **EvidenceGallery**: grid de evidencias capturadas (paths a screenshots, JSON dumps)
-- Botón **Abort** (`POST /attack/runs/{id}/abort`) para señalizar parada cooperativa entre nodos
-- **CeleryMonitorPanel** con tema rojo (agregado 2026-07-09) — el mismo panel de estado de workers que en `/targets`, pero re-skinneado
+Panel completo de pentesting (los controles del antiguo DAG — Launch/Abort,
+`AttackPlanViewer`, `EvidenceGallery` — fueron **eliminados** con ese subsistema):
+- **Gestión de autorizaciones**: banner por target (verde "autorizado" / rojo
+  parpadeante "sin autorización"), botón **Registrar autorización** destacado
+  (`POST /authorized-targets`) y lista de autorizaciones vigentes.
+- **Planear con IA** (`POST /attack/ai-plan/{target_id}`): genera los vectores
+  candidatos. Si el target no tiene autorización vigente, un modal avisa de que
+  podrás planear pero **no ejecutar** hasta registrarla.
+- **Ejecutar vector**: cada vector del plan lanza `POST /attack/vector-run`
+  (modos `quick`/`full`) → el Vector Agent IA.
+- **LiveTerminal**: terminal WebSocket (`/ws/vector-run/{run_id}`) con los logs
+  del agente en vivo (comandos propuestos, cuáles pasa/bloquea el validador).
+- **CeleryMonitorPanel** con tema rojo — el mismo panel de estado de workers que en `/targets`.
 
 ### Modal de ejecución de vectores — split view
 
@@ -844,18 +878,27 @@ En la fase `done` el panel derecho muestra: badge de estado (EXPLOTABLE / NO EXP
 
 ## Anubis Attack — Arquitectura del Módulo de Explotación
 
-Esta sección documenta las dos piezas de infraestructura que sustentan el backend del módulo de ataque: el **modelo de autorización** y el **plan de ataque como DAG**. El DAG en sí (secciones 2-3) quedó como infraestructura sin consumidor real de ejecución — ver sección 6 para el porqué (el enfoque de scripts individuales que dispatchaba se abandonó a favor del Vector Agent).
->
-> ⚠️ **Gap real de seguridad, no solo de documentación**: `validate_scope()` (la compuerta de autorización) es llamada **únicamente** desde `execute_attack_run()`, el path del DAG que hoy no ejecuta nada real (sección 6). El flujo que sí ejecuta comandos reales contra el target — `POST /attack/vector-run` → `run_vector_agent_task()` → `run_vector_agent()` — **no llama a `validate_scope()` en ningún punto** (verificado: `validate_scope` solo aparece referenciado en `attack_orchestrator.py`, en ningún otro archivo). El único control de scope que le queda al Vector Agent es el contrato ético dentro del prompt del LLM (`SYSTEM_PROMPT_BASE`, "PERMANECE en el scope autorizado") — no hay enforcement de código equivalente a `authorized_targets`/`valid_until`/`allowed_intrusiveness` en esta vía.
+El módulo de ataque gira en torno al **Vector Agent**: un agente LLM que, dentro de un alcance autorizado, propone y ejecuta comandos contra el target de forma iterativa (razonar → validar → ejecutar aislado → observar). Se apoya en tres piezas:
 
-Los archivos relevantes son:
+1. **Modelo de autorización** (`authorized_targets`) — compuerta dura de scope.
+2. **Validador de comandos + sandbox** (Fase 2) — qué puede ejecutar el agente y con qué aislamiento.
+3. **Plan IA** (`POST /attack/ai-plan`) — genera los vectores candidatos a partir de los findings del escaneo.
+
+> **Nota histórica — el DAG de ataque fue ELIMINADO.** Versiones anteriores incluían un "plan de ataque como DAG" (`AttackPlan`/`AttackNode`, `attack_planner.py`, `attack_orchestrator.py`, los endpoints `POST /attack/runs*`, la cola Celery `attack` y la carpeta `attack_scripts/`) que **nunca llegó a ejecutar nada real** (los scripts por vector nunca se escribieron). Se retiró por completo a favor del Vector Agent. Si ves referencias al DAG en código o docs antiguos, ya no aplican.
+>
+> **El scope SÍ se impone en código** (esto corrige una advertencia de versiones anteriores de este README que decía lo contrario): antes de ejecutar nada, `run_vector_agent_task()` (`tasks.py`) llama a `resolve_authorization()` — sin autorización vigente el run se **rechaza** (`[SCOPE_ERROR]`) — y toma de la autorización la **intrusividad y los módulos permitidos** (no del cliente). Además, cada comando pasa por el validador por argv (`command_policy.check_argv`) y se ejecuta aislado en bubblewrap. La seguridad **NO depende** del prompt del LLM.
+
+Archivos relevantes:
 
 | Archivo | Rol |
 |---------|-----|
-| `backend/attack_models.py` | Modelos SQLAlchemy: `AuthorizedTarget`, `AttackRun`, `AttackResult` |
-| `backend/attack_schemas.py` | Schemas Pydantic: `AttackNode`, `AttackPlan`, DTOs de API |
-| `backend/attack_planner.py` | Motor de reglas N:M + constructor del DAG |
-| `backend/attack_orchestrator.py` | Tarea Celery de ejecución + compuerta de autorización |
+| `backend/vector_agent.py` | Loop del agente: razonar → validar → ejecutar (aislado) → auditar |
+| `backend/attack_authz.py` | Autorización de scope compartida (`resolve_authorization`, `parse_allowed_modules`) |
+| `backend/command_policy.py` | Validador por argv con allowlist de flags (fail-closed) |
+| `backend/sandbox_exec.py` | Runner que ejecuta cada comando dentro de bubblewrap (como el usuario `anubis-agent`) |
+| `backend/sandbox_preflight.py` | Comprueba que el sandbox está montado antes de ejecutar |
+| `backend/attack_models.py` | `AuthorizedTarget` + `AgentCommandAudit` (bitácora append-only) |
+| `backend/attack_schemas.py` | Schemas de `authorized_targets` + tipos de intrusividad |
 
 ---
 
@@ -883,22 +926,24 @@ authorized_targets
 
 #### Cómo funciona la comprobación
 
-La función `validate_scope()` en `attack_orchestrator.py` se ejecuta como **primera operación** de todo attack run, antes de cargar el plan o ejecutar ningún vector:
+`resolve_authorization()` (en `attack_authz.py`) se ejecuta como **primera operación** de todo vector run, dentro de `run_vector_agent_task()` (`tasks.py`), antes de llamar al agente:
 
 ```python
-auth_error = validate_scope(db, target.url, run.intrusiveness, run.authorized_target_id)
-if auth_error:
-    run.status = "failed"
-    db.commit()
-    return f"SCOPE_ERROR: {auth_error}"
+auth = resolve_authorization(db, target.url)   # autorización vigente que cubre el target, o None
+if auth is None:
+    run.status = 'failed'
+    publish(f"[SCOPE_ERROR] No existe autorización vigente para '{target.url}'.")
+    return
+# El SERVIDOR impone el alcance desde el registro, NO el cliente:
+intrusiveness   = auth.allowed_intrusiveness
+allowed_modules = parse_allowed_modules(auth)   # None = todos los módulos
 ```
 
-La función verifica en orden:
-1. Que el registro de autorización existe y no ha expirado (`valid_from` ≤ ahora ≤ `valid_until`).
-2. Que el hostname del target coincide con `domain_pattern` (fnmatch para wildcards, comparación CIDR para rangos IP).
-3. Que el nivel de intrusividad solicitado no supera `allowed_intrusiveness`.
+Devuelve el registro `AuthorizedTarget` vigente que cubre el target (o `None`); si hay varios, elige el **más restrictivo**. Verifica:
+1. Que el registro está vigente (`valid_from` ≤ ahora ≤ `valid_until`).
+2. Que el hostname del target coincide con `domain_pattern` (fnmatch para wildcards, CIDR para rangos IP).
 
-Si se omite `authorized_target_id`, busca cualquier registro vigente que cubra el target. Si no encuentra ninguno, la operación se detiene con error.
+La **intrusividad** y los **módulos** permitidos se toman del registro (no de lo que mande el navegador). Si el vector pide un módulo fuera de `allowed_modules`, el run se rechaza. Si no hay ninguna autorización vigente, el agente no se ejecuta.
 
 #### Niveles de intrusividad
 
@@ -930,195 +975,7 @@ Content-Type: application/json
 
 ---
 
-### 2. Plan de Ataque como DAG
-
-#### Motivación
-
-Una lista priorizada de vectores es insuficiente para modelar la realidad de un pentest: un bruteforce exitoso desbloquea ataques que requieren sesión autenticada; un SQLi confirmado habilita extracción de credenciales; un RCE abre post-explotación. Un DAG permite declarar estas dependencias y activar nodos automáticamente cuando sus precondiciones se cumplen en tiempo de ejecución.
-
-#### Estructura de un `AttackNode`
-
-```python
-AttackNode(
-    id                   = "sqli_verify_42",     # único dentro del plan
-    vector_type          = "sqli",               # qué módulo ejecutar
-    target_url           = "https://target.com",
-    finding_id           = 42,                   # finding origen (nullable)
-    finding_title        = "SQL Injection en /login",
-    finding_severity     = "critical",
-    finding_confidence   = 0.8,
-    intrusiveness        = "active",
-    requires_nodes       = [],                   # IDs de nodos que deben completarse primero
-    requires_capabilities= [],                   # capacidades que deben estar disponibles
-    provides             = ["db_read_access"],   # capacidades que desbloquea si confirma
-    confidence_threshold = 0.6,                  # confianza mínima del finding para ejecutar
-    timeout_seconds      = 600,
-    params               = { "source_finding": {...} },
-    status               = "planned",            # planned|running|completed|failed|aborted|skipped
-    priority_score       = 56.0,                 # base_priority × severity_weight × confidence
-)
-```
-
-#### Dependencias: `requires_nodes` vs `requires_capabilities`
-
-| Campo | Tipo de dependencia | Cuándo usar |
-|-------|---------------------|-------------|
-| `requires_nodes` | Estructural — ID de nodo concreto | Cuando el segundo nodo necesita la salida específica del primero |
-| `requires_capabilities` | Funcional — capacidad abstracta | Cuando el nodo necesita que *algún* vector anterior haya logrado algo (e.g. sesión autenticada) |
-
-Las `requires_capabilities` se resuelven a `requires_nodes` en tiempo de construcción del plan (`build_attack_plan()`), de modo que el orquestador solo trabaja con IDs concretos en ejecución.
-
-#### Capacidades del catálogo
-
-| Capacidad | La provee | La consume |
-|-----------|-----------|------------|
-| `db_read_access` | `sqli_verify` | `sqli_extract` |
-| `db_credentials` | `sqli_extract` | — |
-| `authenticated_session` | `auth_bruteforce` | `idor_enumerate`, `priv_escalation` |
-| `admin_session` | `priv_escalation` | — |
-| `rce_access` | `cve_exploiter` | `post_rce_loot` |
-| `system_credentials` | `post_rce_loot` | — |
-| `enumerated_data` | `idor_enumerate` | — |
-
-#### Ejemplo de DAG generado
-
-```
-findings del scan:
-  #42 — SQLi en /login (zap, critical, confidence=0.8)
-  #55 — Rate limit ausente en /auth (zap, high, confidence=0.7)
-  #61 — CVE-2024-XXXX en Apache (nikto, critical, confidence=0.9)
-
-DAG resultante (max_intrusiveness="exploitive"):
-
-  sqli_verify_42      ──provides db_read_access──────►  sqli_extract_capability
-  auth_bruteforce_55  ──provides authenticated_session─►  priv_escalation_capability
-  cve_exploit_61      ──provides rce_access───────────►  post_rce_loot_capability
-```
-
-Con estos 3 findings, `idor_enumerate` **no** entra al plan aunque `authenticated_session` esté disponible: a diferencia de `sqli_extract`/`priv_escalation`/`post_rce_loot` (capability-triggered puros, `conditions=[]`), `idor_enumerate` tiene su propia condición (`title__contains: "idor"`) además de `requires_capabilities` — necesita las dos cosas. Es justamente la diferencia entre `requires_nodes` y `requires_capabilities` que se explica abajo.
-
-`priority_score = base_priority × SEVERITY_WEIGHT[severity] × finding_confidence` (ver fórmula más abajo). Con los valores reales de `VECTOR_RULES`:
-
-Orden de ejecución (topológico por priority_score):
-1. `cve_exploit_61` (base 3.0 × critical 10 × 0.9 = **27.0**) — sin dependencias, mayor prioridad
-2. `sqli_verify_42` (base 2.5 × critical 10 × 0.8 = **20.0**) — sin dependencias
-3. `auth_bruteforce_55` (base 2.0 × high 7 × 0.7 = **9.8**) — sin dependencias
-4. `post_rce_loot_capability` — espera `rce_access` (de `cve_exploit_61`)
-5. `sqli_extract_capability` — espera `db_read_access` (de `sqli_verify_42`)
-6. `priv_escalation_capability` — espera `authenticated_session` (de `auth_bruteforce_55`)
-
-#### Cómo se construye el plan
-
-`build_attack_plan()` en `attack_planner.py` ejecuta tres pasos:
-
-**Paso 1 — Matching finding → regla (N:M)**
-
-```python
-for finding in findings:
-    for rule in VECTOR_RULES:
-        if rule.matches_finding(finding):
-            node = rule.build_node(finding, target_url)
-            # dedup por vector_type + finding_id
-```
-
-No es un diccionario 1:N. Cada regla tiene `conditions` con operadores (`__in`, `__contains`, `__gte`) que se evalúan contra los campos del finding. Un finding puede activar múltiples reglas; una regla puede ser activada por múltiples findings (se deduplica conservando el de mayor `priority_score`).
-
-**Paso 2 — Reglas capability-triggered**
-
-Reglas sin `conditions` (como `sqli_extract`, `post_rce_loot`) se añaden al plan si sus `requires_capabilities` ya están provistas por los nodos del paso 1.
-
-**Paso 3 — Resolución de capacidades a IDs**
-
-```python
-capability_providers = {}
-for n in nodes:
-    for cap in n.provides:
-        capability_providers.setdefault(cap, []).append(n.id)
-
-for n in nodes:
-    n.requires_nodes = [id for cap in n.requires_capabilities
-                           for id in capability_providers.get(cap, [])]
-```
-
-#### Cálculo de `priority_score`
-
-```
-priority_score = base_priority × SEVERITY_WEIGHT[severity] × finding_confidence
-```
-
-| Severidad | Peso |
-|-----------|------|
-| critical  | 10   |
-| high      | 7    |
-| medium    | 4    |
-| low       | 2    |
-| info      | 0    |
-
-Ejemplo: `sqli_verify` (base_priority=2.5) + critical (10) + confidence=0.8 → score=20.0
-
----
-
-### 3. Motor de Ejecución (`execute_attack_run`)
-
-La tarea Celery en `attack_orchestrator.py` ejecuta el DAG con el siguiente bucle:
-
-```
-while plan.has_pending_nodes():
-    check abort_requested
-    executable = plan.get_executable_nodes(completed_ids, failed_ids, available_capabilities)
-    if not executable:
-        mark remaining nodes as skipped
-        break
-    for node in sorted(executable, by priority_score desc):
-        execute_vector(node)
-        persist AttackResult
-        if confirmed:
-            available_capabilities.update(node.provides)
-            update finding.confidence += delta
-```
-
-#### Abort cooperativo
-
-El campo `attack_runs.abort_requested` actúa como señal de parada entre nodos. Entre cada nodo, el orquestador comprueba el valor actualizado de la DB. Si está activo:
-- Envía `SIGTERM` al subproceso en curso (si existe).
-- Marca todos los nodos pendientes como `aborted`.
-- Actualiza el estado del run a `aborted`.
-
-Los subprocesos de larga duración (SQLMap puede tardar horas) se registran en `_active_processes[run_id]` para poder terminarlos.
-
-#### Retroalimentación de confianza
-
-Tras cada nodo, `_update_finding_confidence()` ajusta `findings.confidence`:
-- Vector **confirma** la vulnerabilidad → `confidence += max(delta, +0.1)`
-- Vector **falla** → `confidence += min(delta, -0.05)`
-
-Esto permite que sucesivas ejecuciones de attack afinen la confianza de los findings del scan, reduciendo el ruido de falsos positivos heredados de ZAP.
-
-#### Contrato de los scripts de ataque
-
-Cada módulo en `attack_scripts/` debe seguir este contrato:
-
-```bash
-python3 header_exploits.py <target_url> <params_json>
-```
-
-Salida stdout (JSON) al terminar:
-
-```json
-{
-  "confirmed":        true,
-  "confidence_delta": 0.2,
-  "evidence_path":    "/reports/attack/run_1/header_exploits_evidence.png",
-  "details":          { ... }
-}
-```
-
-- `exit_code 0` = ejecución técnicamente correcta (puede ser `confirmed=false`)
-- `exit_code != 0` = `execute_vector()` en `attack_orchestrator.py` **no lo trata como fallo del nodo**: devuelve `{confirmed: false, confidence_delta: -0.1, error: stderr}` y el nodo queda `status="completed"` con `confirmed_finding=false` — el stderr queda dentro de `output_json`, **no** en la columna `error_message` de `attack_results` (esa columna solo se llena si `execute_vector()` lanza una excepción de Python o hace timeout, ver `_active_processes`)
-
----
-
-### 4. Nuevas Tablas de Base de Datos
+### 2. Tablas de Base de Datos (Attack)
 
 #### `authorized_targets`
 
@@ -1135,38 +992,6 @@ Salida stdout (JSON) al terminar:
 | `notes` | Text | Observaciones libres (nullable) |
 | `created_at` | DateTime(tz) | |
 
-#### `attack_runs`
-
-| Columna | Tipo | Notas |
-|---------|------|-------|
-| `id` | Integer PK | |
-| `target_id` | Integer | FK → targets |
-| `authorized_target_id` | Integer | FK → authorized_targets (nullable) |
-| `plan_json` | Text | AttackPlan DAG serializado como JSON |
-| `status` | String(20) | planned / running / completed / aborted / failed |
-| `intrusiveness` | String(20) | Máximo nivel permitido en este run |
-| `abort_requested` | Boolean | Señal de abort cooperativo |
-| `created_by` | String(100) | Usuario que inició el run (nullable) |
-| `started_at` | DateTime(tz) | |
-| `completed_at` | DateTime(tz) | |
-| `created_at` | DateTime(tz) | |
-
-#### `attack_results`
-
-| Columna | Tipo | Notas |
-|---------|------|-------|
-| `id` | Integer PK | |
-| `run_id` | Integer | FK → attack_runs |
-| `node_id` | String(100) | Coincide con `AttackNode.id` en el DAG |
-| `vector_type` | String(50) | Módulo ejecutado |
-| `status` | String(20) | planned / running / completed / failed / aborted / skipped |
-| `output_json` | Text | Salida estructurada del módulo (nullable) |
-| `evidence_path` | String(512) | Ruta a screenshot / pcap / dump (nullable) |
-| `confirmed_finding` | Boolean | ¿Confirmó la vulnerabilidad? (nullable) |
-| `confidence_delta` | Float | Ajuste aplicado a `findings.confidence` |
-| `error_message` | Text | Mensaje de error si status=failed (nullable) |
-| `started_at` / `completed_at` | DateTime(tz) | |
-| `created_at` | DateTime(tz) | |
 
 #### `ai_attack_plans`
 
@@ -1188,7 +1013,7 @@ ALTER TABLE findings ADD COLUMN confidence FLOAT;
 
 ---
 
-### 5. Endpoints del Módulo de Ataque
+### 3. Endpoints del Módulo de Ataque
 
 > **Estado**: Todos conectados y operativos en `main.py` (implementado 2026-06-17).
 
@@ -1200,15 +1025,6 @@ ALTER TABLE findings ADD COLUMN confidence FLOAT;
 | `GET` | `/authorized-targets` | — | Lista autorizaciones con campo `is_active` calculado en tiempo real |
 | `DELETE` | `/authorized-targets/{id}` | — | Revoca autorización |
 
-#### Attack Runs
-
-| Método | Ruta | Body / Params | Descripción |
-|--------|------|--------------|-------------|
-| `POST` | `/attack/runs` | `AttackRunCreate` | Construye plan DAG y encola ejecución Celery (cola `attack`) |
-| `GET` | `/attack/runs` | `target_id?` | Lista runs (filtrable por target) |
-| `GET` | `/attack/runs/{id}` | — | Detalles del run + `node_count` + `result_count` + `plan_json` |
-| `POST` | `/attack/runs/{id}/abort` | — | Pone `abort_requested=True` y `status="aborted"` |
-| `GET` | `/attack/runs/{id}/results` | — | Lista `AttackResult` del run |
 
 #### AI Attack Planner
 
@@ -1217,92 +1033,34 @@ ALTER TABLE findings ADD COLUMN confidence FLOAT;
 | `POST` | `/attack/ai-plan/{target_id}` | — | Lee los `findings` del target, le pide a la IA un plan de ataque priorizado en JSON (`resumen`, `razonamiento`, `vectores[]` con `prioridad`/`intrusividad`/`justificacion`/`depende_de`) y lo persiste en `ai_attack_plans` |
 | `GET` | `/attack/ai-plan/{target_id}` | — | Devuelve el plan IA más reciente generado para ese target (o `null` si no hay ninguno) |
 
-Es un plan narrativo pensado para que el operador lo lea y decida — no construye el `AttackPlan` DAG directamente ni encola nada; el `POST /attack/runs` (DAG estructurado por reglas) sigue siendo el camino para ejecutar.
-
-#### WebSocket — Terminal en vivo
-
-```
-WS /ws/attack/{run_id}
-```
-
-Streaming de logs del orquestador al frontend vía Redis pub/sub (canal `anubis:attack:run:{run_id}`, db=2). El frontend conecta automáticamente cuando hay un run activo.
-
-#### Flujo típico de un attack run
-
-```
-1. POST /authorized-targets           → registrar alcance y firmante
-2. POST /attack/runs                  → build_attack_plan() + encolar Celery
-3. WS   /ws/attack/{id}               → conectar terminal para ver logs en tiempo real
-4. GET  /attack/runs/{id}             → monitorear status del run (polling cada 4s desde UI)
-5. (opcional) POST /attack/runs/{id}/abort  → señalizar parada cooperativa
-6. GET  /attack/runs/{id}/results     → ver resultados por nodo con evidence_path
-```
 
 ---
 
-### 6. Scripts de Ataque (`attack_scripts/`) — enfoque abandonado, reemplazado por el Vector Agent
+### 4. Agente de Vectores IA (`vector_agent.py`) — el motor de ejecución
 
-> **Este enfoque quedó descartado, no es un roadmap pendiente.** El plan original era un script Python por vector (`sqli.py`, `xss_playwright.py`, etc., contrato fijo de entrada/salida abajo). Se abandonó a favor del **Vector Agent IA** (`vector_agent.py`, sección 7): la IA razona y ejecuta comandos directamente contra el target en vez de depender de un binario Python fijo por vector — más flexible y no requiere escribir/mantener 9 scripts distintos.
->
-> Evidencia de que es un abandono real y no solo falta de tiempo: `attack_planner.py` y `attack_orchestrator.py` (el motor de reglas + DAG que dispatcha a estos scripts) no tienen un solo commit desde el commit inicial del repo, mientras que `vector_agent.py` sigue recibiendo fixes activos. Y en la UI (`AttackTargets.jsx`), la ejecución real de un vector individual pasa por `POST /attack/vector-run` (Vector Agent) — no por el botón Launch del DAG, que solo dispara `execute_attack_run()`.
->
-> `header_exploits.py` fue el único script que llegó a implementarse (2026-06-17) y se eliminó cuando se decidió el pivote (sin impacto: `attack_results` no tenía registros históricos con `vector_type='header_exploits'`).
-
-#### El DAG (`POST /attack/runs`) sigue existiendo pero no ejecuta nada
-
-`execute_attack_run()` y el botón **Launch** de `AttackTargets.jsx` son código real, siguen andando, y `build_attack_plan()` sigue construyendo el DAG correctamente (ver secciones 2-3 arriba, verificadas contra el código y siguen siendo fieles). Pero como ningún archivo existe en `attack_scripts/`, `execute_vector()` devuelve `pending: true` para **cualquier** `vector_type` del catálogo, y el orquestador marca esos nodos `skipped` sin fallar el run. En la práctica, lanzar un Attack Run hoy completa "exitosamente" sin ejecutar ningún ataque real — es la vía de la **AI Attack Planner + Vector Agent** (`POST /attack/ai-plan/{target_id}` → `POST /attack/vector-run` por cada vector sugerido) la que sí produce resultados.
-
-#### Contrato que tendrían los scripts (documentación histórica, no implementado)
-
-```bash
-python3 <script>.py <target_url> <params_json>
-```
-
-```json
-// stdout (exit_code=0):
-{ "confirmed": bool, "confidence_delta": float, "evidence_path": "...", "details": {...} }
-// exit_code != 0 → error de ejecución (mensaje en stderr)
-```
-
-Evidencias se hubieran guardado en: `reports/attack/<vector_type>/`
-
-#### Catálogo original (ninguno se escribió, no hay plan de escribirlos)
-
-| Script | Intrusividad | Qué habría hecho |
-|--------|-------------|----------|
-| `sqli.py` | active | SQLMap contra endpoints marcados por ZAP/Nikto |
-| `sqli_extract.py` | exploitive | SQLMap --dump tras confirmar SQLi |
-| `xss_playwright.py` | active | Playwright para confirmar XSS con screenshot |
-| `auth_bruteforce.py` | active | Hydra/Patator en endpoints sin rate limiting |
-| `idor_enumerate.py` | active | Enumeración IDOR con sesión autenticada |
-| `priv_escalation.py` | exploitive | Escalada de privilegios post-autenticación |
-| `tls_downgrade.py` | passive | Verificación downgrade TLS vía testssl.sh |
-| `cve_exploiter.py` | exploitive | PoC de CVE con searchsploit |
-| `post_rce_loot.py` | exploitive | Recolección post-RCE |
-
-Todos estos `vector_type` siguen existiendo como reglas en `VECTOR_RULES` (`attack_planner.py`) y siguen generando nodos válidos en el DAG — solo que ninguno tiene script que ejecutar, así que todos terminan `skipped`.
-
----
-
-### 7. Agente de Vectores IA (`vector_agent.py`)
-
-El agente de vectores es el componente de IA que toma un vector del plan DAG y lo ejecuta de forma autónoma en un loop de razonamiento → acción → resultado.
+El agente de vectores es el componente de IA que toma un vector del plan IA y lo ejecuta de forma autónoma en un loop de razonamiento → acción → resultado. Es la **única** vía que ejecuta comandos reales contra el target.
 
 #### Flujo de ejecución
 
 ```
 tasks.py: run_vector_agent_task()
     │
+    ├─ PREFLIGHT del sandbox (sandbox_preflight.check) — si no está montado, NO ejecuta
+    ├─ SCOPE: resolve_authorization(db, target.url) — sin autorización vigente, rechaza
+    │       (y toma del registro la intrusividad y los módulos permitidos)
     ├─ Carga scan_context desde DB + JSONs de reporte del target
     │       (WhatWeb, ZAP, Headers, Nikto, Certs)
     │
-    ├─ Llama a run_vector_agent(..., scan_context=...)
+    ├─ Llama a run_vector_agent(..., audit_fn=...)
     │
     └─ Loop: while iterations < max_iter
             ├─ Construye prompt con historial + contexto
-            ├─ Llama a Gemini (_call_ai)
+            ├─ Llama a la IA configurada (_call_ai: Gemini | OpenAI/Ollama | Claude)
             ├─ Parsea JSON de respuesta
-            ├─ Si accion="ejecutar_comando": valida + ejecuta en bash
+            ├─ Si accion="ejecutar_comando":
+            │     • POLICY_READY=True → parsea a argv, valida con command_policy.check_argv,
+            │       ejecuta AISLADO en bubblewrap (sandbox_exec como anubis-agent), audita
+            │     • POLICY_READY=False → camino legacy (validate_command + bash, sin aislamiento)
             └─ Si accion="finalizar": guarda resultado y rompe el loop
 ```
 
@@ -1344,38 +1102,25 @@ El agente está concebido exclusivamente como módulo de **explotación**. El re
 - El `SYSTEM_PROMPT_BASE` incluye la sección **"ROL — FASE DE EXPLOTACIÓN"** que lo prohíbe explícitamente.
 - Las herramientas disponibles son únicamente las de ataque: `wpscan`, `sqlmap`, `nuclei`, `gobuster`, `ffuf`, `hydra`, `commix`, `curl`, `wget`, `testssl.sh`, `sslyze`, `dirb`, `openssl`.
 
-#### Herramientas de explotación disponibles
+#### Validación de comandos — dos capas según `POLICY_READY`
 
-`ALLOWED_TOOLS` en `vector_agent.py` tiene 18 entradas — la tabla de abajo las cubre todas (la versión anterior de este README omitía `wget`, `openssl`, `grep`, `cat`, `head` y `echo`):
+El agente **no** ejecuta el string del comando con `shell=True`. El control de qué puede ejecutarse tiene dos modos, según `command_policy.POLICY_READY`:
 
-| Herramienta | Uso principal |
-|-------------|---------------|
-| `curl` | Payloads HTTP: XSS, SQLi, LFI, SSRF, auth bypass |
-| `wget` | Descarga de recursos sin ejecutar |
-| `wpscan` | Enumeración y explotación WordPress (plugins, CVEs, usuarios) |
-| `sqlmap` | Explotación SQL (solo `--dbs`, `--tables`, `--dump --start=1 --stop=2`) |
-| `nuclei` | CVEs y exploits conocidos vía templates |
-| `gobuster` / `dirb` | Fuerza bruta de rutas y archivos sensibles |
-| `ffuf` / `wfuzz` | Fuzzing de parámetros y rutas |
-| `hydra` | Ataques de autenticación (máx. 20 intentos) |
-| `commix` | Inyección OS (solo `whoami`, `id`, `hostname`, `uname`) |
-| `testssl.sh` / `sslyze` | Explotación de configuraciones TLS débiles |
-| `openssl` | Handshakes manuales y verificación de cifrados (`s_client`) |
-| `grep` / `cat` / `head` | Procesamiento local de outputs — restringidos a leer solo dentro de `/tmp` (ver `FILE_READING_TOOLS` en Validación de seguridad) |
-| `echo` | Utilidad local, sin restricción de ruta |
+**`POLICY_READY=True` (modo Fase 2 — el activo).** Cada comando que propone la IA:
 
-`python`/`python3` están **deliberadamente excluidos** de la allowlist (no es un olvido): un intérprete de propósito general anula por completo el sentido de restringir comandos — daría acceso irrestricto a red, filesystem y subprocesos. El `SYSTEM_PROMPT_BASE` tampoco los lista como herramienta disponible.
+1. Se **parsea a argv** con `shlex`, rechazando operadores de shell (`|`, `&`, `;`, `>`, `<`), sustituciones (`$()`, `` ` ``, `${}`) y encadenado — **un comando = una herramienta**.
+2. Se valida con **`command_policy.check_argv(argv, target_host)`**: una allowlist **por argv** (herramienta + flags), **fail-closed** — todo lo no previsto se rechaza. Los validadores de valor comprueban además que las URLs/hosts estén en scope, que las rutas caigan dentro de `/work`, etc.
+3. Se ejecuta **aislado en bubblewrap** (`sandbox_exec.py` como el usuario `anubis-agent`), sin shell, con timeout que mata todo el árbol de procesos.
+4. Cada intento (permitido o rechazado) se registra en `agent_command_audit`.
 
-#### Validación de seguridad
+Herramientas en la allowlist de `command_policy.py`:
 
-`validate_command()` en `vector_agent.py` fue endurecida el 2026-06-30 tras detectar que un validador basado solo en "primer token" dejaba pasar cadenas como `curl url; cat /etc/shadow` o `curl url && python3 -c ...`. Antes de ejecutar cualquier comando verifica, en orden:
+- **Seguras, abiertas** (recon pasivo / inspección): `echo`, `cat`, `head`, `grep`, `curl`, `wget`, `openssl`, `testssl.sh`, `sslyze`.
+- **Dual-use, BLOQUEADAS por defecto**: `sqlmap`, `commix`, `hydra`, `wpscan`, `gobuster`, `dirb`, `wfuzz`, `ffuf`, `nuclei`. Solo aceptan la URL/host en scope, **sin flags**, hasta que el operador abra flags concretos a mano (y añada sus casos a `backend/tests/test_command_policy.py`). Esto evita que una evasión de prompt injection use una herramienta ofensiva con flags peligrosos.
 
-1. **Sin multilínea** (`\n`/`\r`) y sin sustitución/composición de comandos: `$()`, backticks, `<()`, `>()` — ningún validador de "primer token" las detecta, así que se bloquean directamente por presencia del patrón.
-2. **Patrones prohibidos** vía `FORBIDDEN_PATTERNS` (`rm -`, `dd`, `mkfs`, `| bash`, `| sh`, `--os-shell`, etc.)
-3. **Tokeniza con `shlex`** y separa el comando en sub-comandos por `;`, `&&`, `||`, `|` — **cada uno** debe empezar con una herramienta de `ALLOWED_TOOLS` (ya no solo el primero de toda la cadena). Ejecución en segundo plano (`&`) se rechaza porque evade el timeout.
-4. Herramientas de lectura de archivos (`cat`, `head`, `grep`, ver `FILE_READING_TOOLS`) solo pueden apuntar a rutas dentro de `/tmp` — bloquea leer archivos arbitrarios del host que corre el agente.
-5. Redirecciones (`>`, `>>`) a rutas absolutas fuera de `/tmp` también se rechazan.
-6. Límites duros a `sqlmap`: `--threads` ≤ 5, `--level` ≤ 3, `--risk` ≤ 2 (antes el system prompt los pedía pero nada los hacía cumplir).
+`python`/`python3` nunca están en la allowlist: un intérprete de propósito general anularía por completo el sentido de restringir comandos.
+
+**`POLICY_READY=False` (modo legacy — solo desarrollo sin sandbox).** Se usa `validate_command()` (validación por string de shell: `FORBIDDEN_PATTERNS`, sub-comandos por `shlex`, lectura restringida a `/tmp`, límites a `sqlmap`) y se ejecuta con `shell=True` **sin aislamiento**. Tiene huecos conocidos; **no usar contra targets reales**.
 
 Si falla la validación, el agente recibe la razón puntual y debe proponer un comando alternativo en la siguiente iteración.
 
@@ -1430,7 +1175,7 @@ Canal Redis: `anubis:vector:run:{run_id}` (db=2) — publicado desde `run_vector
 
 ---
 
-### 8. Catálogo de Vectores y Capacidades
+### 5. Catálogo de Vectores (referencia)
 
 | `vector_type` | Intrusividad | Herramienta | Activa por | Provee |
 |---------------|-------------|-------------|------------|--------|
@@ -1477,7 +1222,7 @@ Autenticación y reducción de superficie expuesta (detalle en [Autenticación](
 
 ---
 
-## Seguridad — Fase 2 (en curso): aislamiento del Vector Agent
+## Seguridad — Fase 2: aislamiento del Vector Agent (integrado)
 
 El Vector Agent ejecuta comandos propuestos por una IA cuyas instrucciones
 pueden venir manipuladas por el servidor atacado (prompt injection). La Fase 2
@@ -1500,9 +1245,26 @@ servicios internos, y que todo quede auditado y sea abortable.
 
 ```bash
 sudo ./deploy/setup_agent_sandbox.sh            # crea usuario, sudoers y nftables
-sudo ./deploy/setup_agent_sandbox.sh --check    # diagnóstico
+sudo ./deploy/setup_agent_sandbox.sh --check    # diagnóstico ("Sandbox OK")
 sudo ./deploy/setup_agent_sandbox.sh --uninstall # revertir
 ```
+
+El script también instala un sudoers **acotado de solo lectura** para que el
+backend (usuario no-root) pueda comprobar que la tabla nftables está cargada
+(`sudo -n nft list table inet anubis_agent`).
+
+**Persistencia de las nftables.** El usuario, los directorios y la regla sudoers
+persisten entre reinicios, pero las reglas nftables se cargan **en vivo** y se
+pierden al reiniciar si el servicio `nftables` está deshabilitado (lo habitual).
+Para que se recarguen solas al arrancar (y no tener que re-ejecutar el script):
+
+```bash
+echo 'include "/etc/nftables.d/*.nft"' | sudo tee -a /etc/nftables.conf
+sudo systemctl enable --now nftables
+```
+
+(`nftables.service` es de tipo *oneshot*: carga las reglas y termina; verlo como
+`inactive (dead)` tras `status=0/SUCCESS` es normal, no un fallo.)
 
 Si el sandbox no está montado, el agente **se niega a ejecutar**
 (`ANUBIS_SANDBOX_MODE=required`). `disabled` lo desactiva solo para desarrollo
@@ -1532,16 +1294,19 @@ El motor `check_argv()` funciona y tiene tests (`test_command_policy.py`, 34/34)
   `sqlmap`, `commix`, `hydra`, `wpscan`, `gobuster`, `dirb`, `wfuzz`, `ffuf`,
   `nuclei`. Se abren a mano, flag por flag, según el engagement.
 
-### Pendiente de completar a mano
+### Estado: integrado (`POLICY_READY=True`)
 
-Revisar las políticas, abrir los flags de las dual-use que decidas usar (con sus
-tests), y luego conectar `check_argv` + `sandbox_exec` en `vector_agent.py` (ver
-la nota "INTEGRACIÓN FASE 2") y poner `POLICY_READY=True`. Mientras siga en
-`False`, el agente usa el validador anterior.
+El validador y el sandbox **ya están conectados** al flujo de ejecución
+(`vector_agent.py`): con `POLICY_READY=True`, cada comando se parsea a argv, se
+valida con `check_argv` y se ejecuta dentro de bubblewrap como `anubis-agent`. El
+preflight (`sandbox_preflight.check`) corre al inicio de cada run y, en
+`ANUBIS_SANDBOX_MODE=required`, **rechaza ejecutar** si el sandbox no está montado.
 
-> ⚠️ Hasta cerrar la Fase 2, no uses el modo Attack contra targets reales o
-> desconocidos: el validador actual tiene huecos conocidos y el aislamiento aún
-> no está conectado al flujo de ejecución.
+Lo único que queda a criterio del operador: **abrir, flag por flag, las
+herramientas dual-use** que vaya a usar en `command_policy.py` (con sus casos en
+`test_command_policy.py`). Mientras no se abran, solo corren las herramientas
+seguras — el agente puede hacer recon/inspección pero no explotación con tools
+ofensivas.
 
 ---
 

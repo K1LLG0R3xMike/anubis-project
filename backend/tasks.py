@@ -201,16 +201,18 @@ def run_sequential_scan(module_type: str, target_urls: list):
     return " | ".join(results)
 
 @celery_app.task(name="tasks.analyze_report_with_ai")
-def analyze_report_with_ai(report_id: int):
+def analyze_report_with_ai(report_id: int, user_id: int = None):
     """
-    Calls the configured AI provider (Gemini by default) to analyze a report's
-    findings snapshot and injects the generated content into ai_content slots.
+    Calls the AI provider using the API keys of the user who requested it
+    (user_id). Resolves the per-user AIConfig in the worker (keys descifradas
+    aquí, nunca viajan por Redis). Injects generated content into ai_content.
     """
     import json
     from datetime import datetime, timezone
     from database import SessionLocal
     from models import Report
     from ai_agent import analyze_report
+    import ai_config
 
     db = SessionLocal()
     try:
@@ -218,8 +220,15 @@ def analyze_report_with_ai(report_id: int):
         if not r:
             return f"Reporte {report_id} no encontrado"
 
+        cfg = ai_config.resolve_for_user(db, user_id)
+        if cfg is None:
+            r.status = "ready"
+            db.commit()
+            return (f"Reporte {report_id}: el usuario no tiene API key de IA configurada "
+                    f"(configúrala en Configuración).")
+
         snapshot = json.loads(r.findings_snapshot) if r.findings_snapshot else {}
-        ai_result = analyze_report(r.report_type, snapshot)
+        ai_result = analyze_report(r.report_type, snapshot, cfg)
 
         try:
             ai_content = json.loads(r.ai_content) if r.ai_content else {}
@@ -229,7 +238,7 @@ def analyze_report_with_ai(report_id: int):
         ai_content.update(ai_result)
         ai_content["ai_generated"]    = True
         ai_content["ai_generated_at"] = datetime.now(timezone.utc).isoformat()
-        ai_content["ai_model"]        = __import__('os').getenv("AI_PROVIDER", "gemini")
+        ai_content["ai_model"]        = cfg.provider
 
         r.ai_content = json.dumps(ai_content, ensure_ascii=False)
         r.status     = "ready"
@@ -285,6 +294,20 @@ def run_vector_agent_task(self, run_id: int):
             return
 
         vector = json.loads(run.vector_json) if run.vector_json else {}
+
+        # ── IA por usuario (resuelta en el worker; keys descifradas aquí) ──
+        # El agente consume LLM en cada iteración: sin key utilizable del usuario
+        # que lanzó el run, se falla en cerrado antes de montar nada.
+        import ai_config
+        ai_cfg = ai_config.resolve_for_username(db, run.created_by)
+        if ai_cfg is None:
+            msg = ("El usuario que lanzó el run no tiene una API key de IA configurada "
+                   "(configúrala en Configuración).")
+            publish(f"[AI_ERROR] {msg}")
+            run.status = 'failed'
+            run.resumen = msg
+            db.commit()
+            return
 
         # ── Preflight del sandbox (Fase 2) ────────────────────────────────
         # El agente NO ejecuta si el entorno aislado no está listo (salvo modo
@@ -454,6 +477,7 @@ def run_vector_agent_task(self, run_id: int):
             scan_context=scan_context,
             abort_check=_abort_requested,
             audit_fn=_audit,
+            ai_cfg=ai_cfg,
         )
 
         run.status = 'aborted' if result.get('aborted') else 'completed'

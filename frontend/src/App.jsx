@@ -16,6 +16,7 @@ import Schedule from './pages/Schedule';
 import AttackSchedule from './pages/AttackSchedule';
 import Historical from './pages/Historical';
 import AttackHistorical from './pages/AttackHistorical';
+import Settings from './pages/Settings';
 import Layout from './components/Layout';
 
 const ProtectedLayout = () => {
@@ -70,6 +71,7 @@ function App() {
             <Route path="/attack/schedule"  element={<AttackSchedule />} />
             <Route path="/historical"       element={<Historical />} />
             <Route path="/attack/historical" element={<AttackHistorical />} />
+            <Route path="/settings"         element={<Settings />} />
             <Route path="/"                 element={<Navigate to="/dashboard" replace />} />
             <Route path="*"                 element={<Navigate to="/dashboard" replace />} />
           </Route>

@@ -23,8 +23,11 @@ import config
 
 AGENT_USER = os.getenv("ANUBIS_AGENT_USER", "anubis-agent")
 SANDBOX_MODE = os.getenv("ANUBIS_SANDBOX_MODE", "required").lower()
-RUNNER = os.path.join(config.BACKEND_DIR, "sandbox_exec.py")
-VENV_PYTHON = os.path.join(config.BACKEND_DIR, "venv", "bin", "python3")
+# Runner INSTALADO (copiado fuera del home por setup_agent_sandbox.sh) e
+# intérprete del sistema con que se ejecuta — deben coincidir con lo que usa
+# vector_agent._run_in_sandbox y con la regla sudoers.
+RUNNER = config.SANDBOX_RUNNER
+SANDBOX_PY = config.SANDBOX_PYTHON
 NFT_TABLE = "anubis_agent"
 
 
@@ -39,13 +42,21 @@ def _user_exists(name: str) -> bool:
 def _nft_table_loaded() -> bool:
     if shutil.which("nft") is None:
         return False
-    try:
-        out = subprocess.run(
-            ["nft", "list", "tables"], capture_output=True, text=True, timeout=5
-        )
-        return f"inet {NFT_TABLE}" in out.stdout
-    except (subprocess.SubprocessError, OSError):
-        return False
+    # El backend corre como usuario NO-root y no puede listar nftables
+    # ("Operation not permitted"). setup_agent_sandbox.sh instala un sudo acotado
+    # y sin contraseña SOLO para leer esta tabla; se usa aquí. Como fallback se
+    # intenta sin sudo (por si el proceso corriera como root).
+    for cmd in (
+        ["sudo", "-n", "nft", "list", "table", "inet", NFT_TABLE],
+        ["nft", "list", "table", "inet", NFT_TABLE],
+    ):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and NFT_TABLE in (r.stdout or ""):
+                return True
+        except (subprocess.SubprocessError, OSError):
+            continue
+    return False
 
 
 def check() -> dict:

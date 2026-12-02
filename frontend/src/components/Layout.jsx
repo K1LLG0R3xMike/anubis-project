@@ -36,6 +36,7 @@ export default function Layout({ children }) {
   const { isAttack, toggleMode } = useMode();
   const [targetCount, setTargetCount] = useState(0);
   const [switching, setSwitching]     = useState(false);
+  const [username, setUsername]       = useState('');
 
   const T = isAttack ? ATTACK_THEME : SCAN_THEME;
 
@@ -55,6 +56,10 @@ export default function Layout({ children }) {
         .catch(() => {});
     }, 10000);
     return () => clearInterval(iv);
+  }, []);
+
+  useEffect(() => {
+    axios.get(`${API_BASE}/auth/me`).then(r => setUsername(r.data?.username || '')).catch(() => {});
   }, []);
 
   // Route mirroring: scan ↔ attack for every page
@@ -224,12 +229,16 @@ export default function Layout({ children }) {
             borderColor: T.borderColor,
           }}
         >
-          {/* Profile card */}
-          <div
+          {/* Profile card → Configuración */}
+          <Link
+            to="/settings"
+            title="Configuración de tu cuenta y API keys de IA"
             className="flex items-center gap-3 mb-8 p-3 rounded-xl transition-all duration-500"
             style={{
-              background: isAttack ? 'rgba(255,49,49,0.07)' : 'rgba(23,25,35,0.8)',
-              border: `1px solid ${T.primaryBorder}`,
+              background: isActive('/settings')
+                ? T.activeBg
+                : (isAttack ? 'rgba(255,49,49,0.07)' : 'rgba(23,25,35,0.8)'),
+              border: `1px solid ${isActive('/settings') ? T.primary : T.primaryBorder}`,
             }}
           >
             <div
@@ -249,13 +258,13 @@ export default function Layout({ children }) {
             <div>
               <p className="font-headline font-bold text-sm transition-all duration-500"
                  style={{ color: T.primary }}>
-                Security Analyst
+                {username || 'Mi cuenta'}
               </p>
               <p className="font-mono text-[0.65rem] text-on-surface-variant">
-                targets: {targetCount}
+                targets: {targetCount} · ⚙ configuración
               </p>
             </div>
-          </div>
+          </Link>
 
           <p className="font-mono text-[0.6rem] text-on-surface-variant uppercase tracking-[0.18em] px-2 mb-3">
             navigation

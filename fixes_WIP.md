@@ -34,18 +34,31 @@
 
 🟡 Medio
 
-  3. "Kiterunner" es una feature fantasma. Está documentado en el README como módulo válido y ai_agent.py espera sus datos en el prompt, pero nunca se cableó: no hay /run-kiterunner, no está en SCRIPT_MAP
-  ni en valid_modules. El informe IA siempre generará esa sección vacía.
+  3. [OBSOLETO 2026-11-30] "Kiterunner" era feature fantasma bajo el mapa estático viejo.
+     Hoy ya no hay SCRIPT_MAP/valid_modules: el descubrimiento es dinámico
+     (scan_modules.discover_modules() escanea scripts/ y script_induvidual/). Kiterunner.py
+     existe en AMBOS dirs → módulo 'kiterunner' descubierto; /run-kiterunner y
+     /run-individual/kiterunner resuelven vía discover_modules(); el binario kr está en
+     /usr/local/bin/kr. Corre de punta a punta y la sección 4.7 del informe recibe datos reales.
 
-  4. El "Attack Control Panel" completo no vive donde dice el README. El README lo describe dentro de AttackDashboard.jsx, pero en realidad toda esa funcionalidad (Launch, autorizaciones, AttackPlanViewer,
-  LiveTerminal, EvidenceGallery, modal de vectores split-view) está en AttackTargets.jsx. AttackDashboard.jsx solo tiene las stat cards y el mapa SVG — y tiene botones decorativos sin onClick ("Export
-  Reports", "QUICK SCAN", terminal FAB).
+  4. [HECHO 2026-11-30] Dashboard de Attack rehecho. Las piezas DAG (AttackPlanViewer, EvidenceGallery)
+     se fueron con el DAG; los botones decorativos sin onClick de AttackDashboard.jsx se resolvieron
+     esta sesión: Terminal FAB y QUICK SCAN eliminados; Export Reports/+Nuevo/Ver Detalles/filas
+     cableados a navegación; panel Estado→Pruebas Realizadas; Vulns→Confirmadas; severidad real; el
+     mapa de nodos ahora refleja targets + explotaciones. (AttackDashboard.jsx y AttackTargets.jsx
+     siguen existiendo, en pages/.)
 
-  5. Fuga de polling en el frontend. En AttackTargets.jsx (~línea 176-185), el setInterval que hace polling del estado del vector run se guarda en variable local, no en un ref. Si el modal se cierra o el
-  componente se desmonta durante la fase running, el intervalo nunca se limpia: sigue pegándole al backend indefinidamente y puede intentar setState sobre un componente ya desmontado.
+  5. [FIXED 2026-11-30] Fuga de polling en AttackTargets.jsx (launchVectorRun). El setInterval del
+     estado del vector-run vivía en variable local: si el componente se desmontaba durante 'running'
+     (o se lanzaba otro run antes de terminar el anterior), el intervalo quedaba huérfano sondeando la
+     API cada 2.5s para siempre, además de hacer setState sobre un componente desmontado.
+     → Fix: el id del intervalo pasa a un useRef (vectorPollRef) + helper stopVectorPoll(). Se limpia
+       en tres sitios: al completar/fallar el run, al lanzar un run nuevo, y en el cleanup de un
+       useEffect de desmontaje. Mismo patrón que el sondeo de fetchTargets. eslint 0 errores, build OK.
 
-  6. SSRF / falta de escapado en header_exploits.py. target_url se pasa directo a requests.get(..., allow_redirects=True, verify=False) sin validar esquema ni bloquear IPs internas, y se interpola sin
-  escapar en el HTML del PoC de clickjacking generado (riesgo si ese PoC se sirve después).
+  6. [OBSOLETO 2026-11-30] SSRF en header_exploits.py — el archivo ya no existe (era un
+     attack_script del DAG eliminado). El guard anti-SSRF vive ahora en _validate_scan_target
+     (bloquea loopback/metadata) para los escaneos.
 
   🟢 Menor / cosas limpias
 
@@ -53,4 +66,8 @@
   - validate_scope() (compuerta de autorización) está bien implementado y es la primera operación de cada run, tal como se documenta.
   - attack_planner.py (DAG, resolución de capabilities, priority_score): fiel al README, sin sorpresas.
   - Solo discrepancias menores de documentación: el canal Redis del vector agent es anubis:vector:run:{id}, no anubis:vector:{id} como dice el README.
-  - Hay código muerto/vestigial: run_scan_task en celery_app.py sin usar, cómputo desechado en AttackDashboard.jsx:99-112, ref wsRef muerta en LiveTerminal.jsx.
+  - [LIMPIO 2026-11-30] Código muerto/vestigial retirado: run_scan_task en celery_app.py ya no existe
+    (se fue con el refactor de colas); el cómputo desechado de AttackDashboard.jsx desapareció al
+    reescribir el dashboard; y la ref wsRef (write-only, nunca se leía — el cleanup usa el closure `ws`)
+    se quitó de LiveTerminal.jsx. Nota aparte: queda un warning de eslint preexistente en LiveTerminal
+    (set-state-in-effect al limpiar runId) — intencional, no es bug, no se toca.

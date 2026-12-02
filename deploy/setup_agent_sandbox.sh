@@ -38,10 +38,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="${ANUBIS_PROJECT_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 BLOCK_PRIVATE="${ANUBIS_BLOCK_PRIVATE:-1}"
 
-RUNNER="${PROJECT_DIR}/backend/sandbox_exec.py"
-VENV_PYTHON="${PROJECT_DIR}/backend/venv/bin/python3"
+RUNNER_SRC="${PROJECT_DIR}/backend/sandbox_exec.py"
+# El runner se COPIA fuera del home del operador: si el proyecto vive en un home
+# 700 (lo normal), anubis-agent no puede atravesarlo para alcanzar el venv ni el
+# script. Se ejecuta con el python del sistema (sandbox_exec.py es solo stdlib).
+RUNNER_DIR="/usr/local/lib/anubis-agent"
+RUNNER="${RUNNER_DIR}/sandbox_exec.py"
+SANDBOX_PY="/usr/bin/python3"
 SUDOERS_FILE="/etc/sudoers.d/anubis-agent"
 NFT_TABLE="anubis_agent"
+NFT_BIN="$(command -v nft || echo /usr/bin/nft)"
 NFT_CONF="/etc/nftables.d/anubis-agent.nft"
 
 # Puertos de los servicios internos de Anubis que el agente nunca debe tocar.
@@ -158,15 +164,29 @@ do_install() {
     install -d -m 0700 -o "${AGENT_USER}" -g "${AGENT_USER}" "${WORK_DIR}"
     ok "Directorios ${AGENT_HOME} y ${WORK_DIR} listos"
 
+    # 2b. Copiar el runner FUERA del home del operador, a una ruta de sistema
+    #     legible por todos (root:root, 0755). Si el proyecto vive en un home 700,
+    #     anubis-agent no podría alcanzar el runner/venv ahí dentro. Se ejecuta con
+    #     el python del sistema (sandbox_exec.py es solo stdlib).
+    if [[ ! -f "${RUNNER_SRC}" ]]; then
+        err "No se encontró el runner fuente: ${RUNNER_SRC}"; exit 1
+    fi
+    install -d -m 0755 -o root -g root "${RUNNER_DIR}"
+    install -m 0755 -o root -g root "${RUNNER_SRC}" "${RUNNER}"
+    ok "Runner instalado en ${RUNNER} (copia fuera del home)"
+
     # 3. Regla sudoers: el backend solo puede LANZAR el runner como el agente
-    #    (bajar de privilegios, nunca subir). El runner es propiedad de root/
-    #    backend y el agente no puede editarlo.
+    #    (bajar de privilegios, nunca subir). El runner es propiedad de root y
+    #    el agente no puede editarlo.
     umask 077
     cat > "${SUDOERS_FILE}" <<EOF
 # Generado por deploy/setup_agent_sandbox.sh — no editar a mano.
 # Permite a ${BACKEND_USER} ejecutar el runner del sandbox como ${AGENT_USER}.
-Defaults!${VENV_PYTHON} env_keep += "ANUBIS_* VECTOR_* TARGET_*"
-${BACKEND_USER} ALL=(${AGENT_USER}) NOPASSWD: ${VENV_PYTHON} ${RUNNER} *
+Defaults!${SANDBOX_PY} env_keep += "ANUBIS_* VECTOR_* TARGET_*"
+${BACKEND_USER} ALL=(${AGENT_USER}) NOPASSWD: ${SANDBOX_PY} ${RUNNER} *
+# Lectura acotada (solo esta tabla) para que el preflight del backend, que corre
+# como usuario no-root, pueda comprobar que el aislamiento de red está cargado.
+${BACKEND_USER} ALL=(root) NOPASSWD: ${NFT_BIN} list table inet ${NFT_TABLE}
 EOF
     chmod 0440 "${SUDOERS_FILE}"
     if visudo -cf "${SUDOERS_FILE}" >/dev/null; then
@@ -176,7 +196,7 @@ EOF
         err "La regla sudoers no validó; se eliminó. Revisa las rutas."
         exit 1
     fi
-    [[ -f "${RUNNER}" ]] || warn "El runner ${RUNNER} aún no existe (se crea en el siguiente paso de la Fase 2)."
+    [[ -f "${RUNNER}" ]] || warn "El runner ${RUNNER} no está instalado (vuelve a correr el setup sin --check)."
 
     # 4. Reglas de red
     install_nft
@@ -194,7 +214,7 @@ do_check() {
     if [[ -f "${SUDOERS_FILE}" ]] && visudo -cf "${SUDOERS_FILE}" >/dev/null 2>&1; then ok "sudoers válido"; else err "sudoers ausente o inválido"; fail=1; fi
     if command -v bwrap >/dev/null; then ok "bubblewrap presente"; else err "falta bubblewrap"; fail=1; fi
     if nft list table inet "${NFT_TABLE}" >/dev/null 2>&1; then ok "tabla nftables ${NFT_TABLE} activa"; else err "tabla nftables ${NFT_TABLE} no cargada"; fail=1; fi
-    if [[ -f "${RUNNER}" ]]; then ok "runner presente"; else warn "runner ${RUNNER} aún no creado (paso siguiente de la Fase 2)"; fi
+    if [[ -f "${RUNNER}" ]]; then ok "runner presente (${RUNNER})"; else err "runner ${RUNNER} no instalado"; fail=1; fi
 
     # Prueba funcional: el agente NO debe alcanzar un puerto interno ni leer el home del operador.
     if id "${AGENT_USER}" >/dev/null 2>&1 && [[ ${EUID} -eq 0 ]]; then
@@ -221,6 +241,7 @@ do_uninstall() {
     nft delete table inet "${NFT_TABLE}" 2>/dev/null && ok "tabla nftables eliminada" || warn "no había tabla nftables"
     rm -f "${NFT_CONF}" && ok "config nftables eliminada" || true
     rm -f "${SUDOERS_FILE}" && ok "regla sudoers eliminada" || true
+    rm -rf "${RUNNER_DIR}" && ok "runner del sandbox eliminado" || true
     if id "${AGENT_USER}" >/dev/null 2>&1; then
         userdel "${AGENT_USER}" 2>/dev/null && ok "usuario ${AGENT_USER} eliminado" || warn "no se pudo eliminar el usuario (¿procesos activos?)"
     fi
