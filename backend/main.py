@@ -101,6 +101,8 @@ with engine.connect() as conn:
     conn.execute(text("ALTER TABLE vector_runs ADD COLUMN IF NOT EXISTS authorized_target_id INTEGER;"))
     # Multi-usuario: rol de administrador (acceso a /admin)
     conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;"))
+    # Autorizaciones: afirmación explícita de responsabilidad (firma del usuario)
+    conn.execute(text("ALTER TABLE authorized_targets ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE;"))
     conn.commit()
 
 # Fase 1: primer usuario desde .env si la tabla users está vacía
@@ -473,7 +475,10 @@ def delete_schedule(schedule_id: int, db: Session = Depends(database.get_db)):
 # Genérico: cualquier script agregado a scripts/ (vía /upload-script o a mano)
 # queda disponible aquí automáticamente, sin necesitar un endpoint por módulo.
 @app.post("/run-{module}")
-def run_full_scan_endpoint(module: str, db: Session = Depends(database.get_db)):
+def run_full_scan_endpoint(module: str, request: Request, db: Session = Depends(database.get_db)):
+    # El escaneo masivo corre contra TODOS los targets registrados (globales), sin
+    # pasar por la compuerta por-objetivo del escaneo individual. Solo admin.
+    auth.require_admin(request)
     info = discover_modules().get(module)
     if not info or not info["script_full"]:
         raise HTTPException(status_code=404, detail=f"Módulo '{module}' no disponible para escaneo de todos los targets (falta el script en scripts/)")
@@ -559,6 +564,16 @@ def _validate_scan_target(db: Session, url: str):
             status_code=400,
             detail=f"Escaneo bloqueado: el destino {reason}. "
                    f"(Define ANUBIS_ALLOW_LOOPBACK_SCAN=1 solo si realmente lo necesitas.)",
+        )
+
+    # Allowlist (deny-wins): el host debe estar cubierto por una autorización
+    # vigente y firmada, igual que el vector agent. Sin ella, no se escanea.
+    from attack_authz import resolve_authorization
+    if resolve_authorization(db, url) is None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"No hay autorización vigente para '{hostname}'. Registra y firma una "
+                   f"autorización para este objetivo antes de escanearlo.",
         )
 
 
@@ -1657,21 +1672,38 @@ def get_ai_attack_plan(target_id: int, db: Session = Depends(database.get_db)):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/authorized-targets", status_code=201)
-def create_authorized_target(data: AuthorizedTargetCreate, db: Session = Depends(database.get_db)):
-    auth = AuthorizedTarget(
+def create_authorized_target(data: AuthorizedTargetCreate, request: Request,
+                             db: Session = Depends(database.get_db)):
+    user = auth.current_user(request)
+    # La "firma" es la identidad autenticada, NO lo que mande el cliente.
+    signer = user["username"]
+    # Afirmación explícita obligatoria: sin ella no se crea la autorización.
+    if not data.attested:
+        raise HTTPException(status_code=400,
+                            detail="Debes declarar que eres propietario del objetivo o cuentas con "
+                                   "autorización para testearlo y asumes la responsabilidad.")
+    # Tope de intrusividad para no-admins (demo): se recorta a DEMO_MAX_INTRUSIVENESS.
+    intr = data.allowed_intrusiveness
+    if not user.get("is_admin"):
+        from attack_schemas import INTRUSIVENESS_RANK
+        cap = config.DEMO_MAX_INTRUSIVENESS
+        if INTRUSIVENESS_RANK.get(intr, 99) > INTRUSIVENESS_RANK.get(cap, 1):
+            intr = cap
+    authz = AuthorizedTarget(
         domain_pattern=data.domain_pattern,
         valid_from=data.valid_from,
         valid_until=data.valid_until,
-        authorized_by=data.authorized_by,
+        authorized_by=signer,
+        attested=True,
         scope_document=data.scope_document,
         allowed_modules=json.dumps(data.allowed_modules) if data.allowed_modules else None,
-        allowed_intrusiveness=data.allowed_intrusiveness,
+        allowed_intrusiveness=intr,
         notes=data.notes,
     )
-    db.add(auth)
+    db.add(authz)
     db.commit()
-    db.refresh(auth)
-    return _serialize_auth(auth)
+    db.refresh(authz)
+    return _serialize_auth(authz)
 
 
 @app.get("/authorized-targets")
@@ -1706,6 +1738,7 @@ def _serialize_auth(a: AuthorizedTarget) -> dict:
         "allowed_modules": json.loads(a.allowed_modules) if a.allowed_modules else None,
         "allowed_intrusiveness": a.allowed_intrusiveness,
         "notes": a.notes,
+        "attested": bool(a.attested),
         "is_active": is_active,
         "created_at": str(a.created_at),
     }

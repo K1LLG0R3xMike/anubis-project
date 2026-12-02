@@ -154,6 +154,10 @@ JWT_EXPIRE_MINUTES = int(os.getenv("ANUBIS_JWT_EXPIRE_MINUTES", "720"))
 # DISTINTA de JWT_SECRET. Ver crypto_box.py. Generar con:
 #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 SECRET_KEY = os.getenv("ANUBIS_SECRET_KEY", "")
+# Tope de intrusividad que un usuario NO-admin puede autoconceder al firmar una
+# autorización (passive|active|exploitive). Los admin no tienen tope. Para un
+# demo público conviene dejarlo en "active" (sin exploitive autoservicio).
+DEMO_MAX_INTRUSIVENESS = os.getenv("ANUBIS_DEMO_MAX_INTRUSIVENESS", "active")
 # IA: si un usuario no tiene su propia API key configurada, ¿se cae a las keys
 # del .env (platform default)? Default False = demo estricto (sin key propia no
 # hay IA). Poner a True solo para uso single-user del propio dueño.
