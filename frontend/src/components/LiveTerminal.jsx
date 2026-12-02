@@ -21,7 +21,6 @@ export default function LiveTerminal({ runId, wsUrl }) {
   const [lines, setLines] = useState([]);
   const [connected, setConnected] = useState(false);
   const bottomRef = useRef(null);
-  const wsRef = useRef(null);
 
   useEffect(() => {
     if (!runId) {
@@ -32,7 +31,6 @@ export default function LiveTerminal({ runId, wsUrl }) {
 
     setLines([{ time: now(), text: `Conectando a run #${runId}…` }]);
     const ws = new WebSocket(withToken(wsUrl || `${WS_BASE}/ws/attack/${runId}`));
-    wsRef.current = ws;
 
     ws.onopen = () => {
       setConnected(true);
@@ -54,7 +52,6 @@ export default function LiveTerminal({ runId, wsUrl }) {
 
     return () => {
       ws.close();
-      wsRef.current = null;
     };
   }, [runId, wsUrl]);
 

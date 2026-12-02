@@ -14,7 +14,8 @@ class AuthorizedTarget(Base):
     domain_pattern        = Column(String(255), nullable=False)    # "*.empresa.com" | "192.168.1.0/24" | "host.local"
     valid_from            = Column(DateTime(timezone=True), nullable=False)
     valid_until           = Column(DateTime(timezone=True), nullable=False)
-    authorized_by         = Column(String(100), nullable=False)    # usuario que firmó la autorización
+    authorized_by         = Column(String(100), nullable=False)    # usuario autenticado que FIRMÓ (se fija desde la sesión, no desde el cliente)
+    attested              = Column(Boolean, nullable=False, default=False)  # afirmación explícita: "soy dueño/tengo autorización y asumo la responsabilidad"
     scope_document        = Column(String(512), nullable=True)     # ruta al PDF/contrato de alcance
     allowed_modules       = Column(Text, nullable=True)            # JSON array: ["sqli","header_exploits"] — null = todos
     allowed_intrusiveness = Column(String(20), default="active")   # passive | active | exploitive
