@@ -58,6 +58,14 @@ td.actions { white-space: normal; }
 }
 .st-on { color: var(--ok); }
 .st-off { color: var(--err); }
+.tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+.tab { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.tab.active { background: var(--accent); color: #0a0a0f; }
+.stats { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.stat { flex: 1 1 120px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.stat-val { font-size: 22px; font-weight: 700; color: var(--text); }
+.stat-lbl { font-size: 11px; color: var(--muted); margin-top: 4px; }
+td.cmd { font-family: inherit; max-width: 340px; white-space: pre-wrap; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -81,6 +89,12 @@ td.actions { white-space: normal; }
       <div><span class="who" id="whoami"></span><button class="ghost" id="logoutBtn" type="button">Salir</button></div>
     </header>
 
+    <div class="tabs">
+      <button type="button" id="tabUsers" class="tab active">Usuarios</button>
+      <button type="button" id="tabMonitor" class="tab">Monitoreo</button>
+    </div>
+
+    <div id="usersView">
     <div class="card">
       <h2>Crear usuario</h2>
       <form id="createForm" autocomplete="off">
@@ -103,6 +117,53 @@ td.actions { white-space: normal; }
         </table>
       </div>
     </div>
+    </div><!-- /usersView -->
+
+    <div id="monitorView" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <h2 style="margin:0">Monitoreo</h2>
+          <button type="button" class="ghost" id="monRefresh">Refrescar</button>
+        </div>
+        <div class="stats" id="monStats"></div>
+      </div>
+
+      <div class="card">
+        <h2>Actividad por usuario</h2>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Usuario</th><th>Runs</th><th>Confirmados</th><th>Cmds bloqueados</th><th>Última actividad</th></tr></thead>
+          <tbody id="monPerUser"></tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <h2>Runs recientes</h2>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Usuario</th><th>Target</th><th>Vector</th><th>Modo</th><th>Estado</th><th>Iter</th><th>Fecha</th></tr></thead>
+          <tbody id="monRuns"></tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="gap:16px;align-items:center;margin-bottom:12px">
+          <h2 style="margin:0">Comandos del agente (auditoría)</h2>
+          <label class="check"><input type="checkbox" id="monOnlyBlocked"> Solo bloqueados</label>
+          <input type="text" id="monUserFilter" placeholder="filtrar por usuario" style="max-width:200px">
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Fecha</th><th>Usuario</th><th>Target</th><th>Comando</th><th>Decisión</th><th>Exit</th><th>Sandbox</th></tr></thead>
+          <tbody id="monCommands"></tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <h2>Autorizaciones (allowlist de alcance)</h2>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Patrón</th><th>Intrusividad</th><th>Autorizó</th><th>Desde</th><th>Hasta</th><th>Notas</th></tr></thead>
+          <tbody id="monAuths"></tbody>
+        </table></div>
+      </div>
+    </div><!-- /monitorView -->
   </section>
 
 </div>
@@ -348,6 +409,123 @@ $('createForm').addEventListener('submit', async (ev) => {
 });
 
 $('logoutBtn').addEventListener('click', () => showLogin(''));
+
+// ── Monitoreo (solo lectura) ──────────────────────────────────────────────
+function showTab(tab) {
+  $('usersView').classList.toggle('hidden', tab !== 'users');
+  $('monitorView').classList.toggle('hidden', tab !== 'monitor');
+  $('tabUsers').classList.toggle('active', tab === 'users');
+  $('tabMonitor').classList.toggle('active', tab === 'monitor');
+  if (tab === 'monitor') loadMonitor();
+}
+$('tabUsers').addEventListener('click', () => showTab('users'));
+$('tabMonitor').addEventListener('click', () => showTab('monitor'));
+
+function statCard(label, value, danger) {
+  const d = document.createElement('div'); d.className = 'stat';
+  const v = document.createElement('div'); v.className = 'stat-val';
+  if (danger) v.style.color = 'var(--err)';
+  v.textContent = String(value);
+  const l = document.createElement('div'); l.className = 'stat-lbl'; l.textContent = label;
+  d.appendChild(v); d.appendChild(l);
+  return d;
+}
+
+function estadoColor(e) {
+  if (e === 'explotable') return 'var(--err)';
+  if (e === 'no_explotable') return 'var(--ok)';
+  return 'var(--muted)';
+}
+
+async function loadSummary() {
+  const s = await api('/admin/monitoring/summary', 'GET');
+  const stats = $('monStats'); stats.textContent = '';
+  stats.appendChild(statCard('Usuarios', s.users.total + ' (' + s.users.active + ' act.)'));
+  stats.appendChild(statCard('Runs', s.runs.total));
+  stats.appendChild(statCard('Confirmados', (s.runs.by_estado && s.runs.by_estado.explotable) || 0));
+  stats.appendChild(statCard('Cmds bloqueados', s.commands.blocked, s.commands.blocked > 0));
+  stats.appendChild(statCard('Autorizaciones', s.authorizations));
+  const body = $('monPerUser'); body.textContent = '';
+  (s.per_user || []).forEach((u) => {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(u.username == null ? '—' : String(u.username)));
+    tr.appendChild(td(String(u.runs)));
+    tr.appendChild(td(String(u.confirmed)));
+    const b = td(String(u.blocked_commands));
+    if (u.blocked_commands > 0) b.style.color = 'var(--err)';
+    tr.appendChild(b);
+    tr.appendChild(td(fmtDate(u.last_activity)));
+    body.appendChild(tr);
+  });
+}
+
+async function loadRuns() {
+  const runs = await api('/admin/monitoring/runs?limit=50', 'GET');
+  const body = $('monRuns'); body.textContent = '';
+  runs.forEach((r) => {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(r.created_by == null ? '—' : String(r.created_by)));
+    tr.appendChild(td(r.target_url || r.target_name || ('#' + r.target_id)));
+    tr.appendChild(td(r.vector_titulo || r.vector_name || '—'));
+    tr.appendChild(td(r.mode || '—'));
+    const e = td(r.estado || '—'); e.style.color = estadoColor(r.estado);
+    tr.appendChild(e);
+    tr.appendChild(td(r.iterations == null ? '—' : String(r.iterations)));
+    tr.appendChild(td(fmtDate(r.created_at)));
+    body.appendChild(tr);
+  });
+}
+
+async function loadCommands() {
+  const params = new URLSearchParams({ limit: '100' });
+  if ($('monOnlyBlocked').checked) params.set('decision', 'blocked');
+  const uf = $('monUserFilter').value.trim();
+  if (uf) params.set('user', uf);
+  const rows = await api('/admin/monitoring/commands?' + params.toString(), 'GET');
+  const body = $('monCommands'); body.textContent = '';
+  rows.forEach((c) => {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(fmtDate(c.created_at)));
+    tr.appendChild(td(c.created_by == null ? '—' : String(c.created_by)));
+    tr.appendChild(td(c.target_url || '—'));
+    const cmd = document.createElement('td');
+    cmd.className = 'cmd';
+    cmd.textContent = c.command == null ? '' : String(c.command);
+    tr.appendChild(cmd);
+    const dec = td(c.decision || '—');
+    dec.style.color = c.decision === 'blocked' ? 'var(--err)'
+      : (c.decision === 'allowed' ? 'var(--ok)' : 'var(--muted)');
+    tr.appendChild(dec);
+    tr.appendChild(td(c.exit_code == null ? '—' : String(c.exit_code)));
+    tr.appendChild(td(c.sandboxed == null ? '—' : (c.sandboxed ? 'sí' : 'no')));
+    body.appendChild(tr);
+  });
+}
+
+async function loadAuths() {
+  const rows = await api('/admin/monitoring/authorizations', 'GET');
+  const body = $('monAuths'); body.textContent = '';
+  rows.forEach((a) => {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(String(a.domain_pattern)));
+    tr.appendChild(td(a.allowed_intrusiveness || '—'));
+    tr.appendChild(td(a.authorized_by || '—'));
+    tr.appendChild(td(fmtDate(a.valid_from)));
+    tr.appendChild(td(fmtDate(a.valid_until)));
+    tr.appendChild(td(a.notes || '—'));
+    body.appendChild(tr);
+  });
+}
+
+async function loadMonitor() {
+  try {
+    await Promise.all([loadSummary(), loadRuns(), loadCommands(), loadAuths()]);
+  } catch (e) { handleErr(e, $('panelMsg')); }
+}
+
+$('monRefresh').addEventListener('click', loadMonitor);
+$('monOnlyBlocked').addEventListener('change', () => loadCommands().catch((e) => handleErr(e, $('panelMsg'))));
+$('monUserFilter').addEventListener('change', () => loadCommands().catch((e) => handleErr(e, $('panelMsg'))));
 
 (async function init() {
   if (!getToken()) { show('login'); return; }
