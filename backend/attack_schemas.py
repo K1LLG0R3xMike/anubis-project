@@ -71,7 +71,12 @@ class AuthorizedTargetCreate(BaseModel):
     domain_pattern: str
     valid_from: datetime
     valid_until: datetime
-    authorized_by: str
+    # authorized_by lo IGNORA el servidor: se fija desde el usuario autenticado
+    # (la "firma" es su identidad de sesión, no un campo que el cliente rellena).
+    authorized_by: Optional[str] = None
+    # Afirmación explícita obligatoria: el usuario declara que es dueño del objetivo
+    # o tiene autorización para testearlo y asume la responsabilidad.
+    attested: bool = False
     scope_document: Optional[str] = None
     allowed_modules: Optional[List[str]] = None
     allowed_intrusiveness: Intrusiveness = "active"

@@ -177,7 +177,7 @@ export default function AttackTargets() {
   const [showAuthForm, setShowAuthForm]     = useState(false);
   const [currentUser, setCurrentUser]       = useState('');   // usuario logueado (autoriza)
   const [authForm, setAuthForm] = useState({
-    valid_from: '', valid_until: '', allowed_intrusiveness: 'active', notes: '',
+    valid_from: '', valid_until: '', allowed_intrusiveness: 'active', notes: '', attested: false,
   });
   const [authWarn, setAuthWarn] = useState(false);   // modal: planear sin autorización
 
@@ -275,6 +275,10 @@ export default function AttackTargets() {
   const registerAuthorization = async (e) => {
     e.preventDefault();
     if (!selected) return;
+    if (!authForm.attested) {
+      alert('Debes marcar la declaración de responsabilidad para firmar la autorización.');
+      return;
+    }
     const host = _authHost(selected.url);   // el objetivo ya se conoce: se deriva del target
     try {
       await axios.post(`${BASE}/authorized-targets`, {
@@ -283,12 +287,13 @@ export default function AttackTargets() {
         // así "hasta <hoy>" cubre todo ese día.
         valid_from:  new Date(`${authForm.valid_from}T00:00:00`).toISOString(),
         valid_until: new Date(`${authForm.valid_until}T23:59:59`).toISOString(),
-        authorized_by: currentUser || 'admin',
+        // authorized_by lo fija el servidor desde la sesión; attested = la firma explícita.
+        attested: authForm.attested,
         allowed_intrusiveness: authForm.allowed_intrusiveness,
         notes: authForm.notes || null,
       });
       setShowAuthForm(false);
-      setAuthForm({ valid_from: '', valid_until: '', allowed_intrusiveness: 'active', notes: '' });
+      setAuthForm({ valid_from: '', valid_until: '', allowed_intrusiveness: 'active', notes: '', attested: false });
       fetchAuthorizations();
     } catch (err) {
       alert(err.response?.data?.detail || 'Error registrando autorización');
@@ -1161,16 +1166,30 @@ export default function AttackTargets() {
                   style={{ background: 'rgba(255,255,255,0.05)', border: `1px solid ${R.primaryBorder}` }} />
               </div>
 
+              {/* Declaración de responsabilidad (firma) — obligatoria */}
+              <label className="flex gap-2.5 items-start cursor-pointer select-none p-3 rounded-xl"
+                     style={{ background: 'rgba(255,49,49,0.06)', border: `1px solid ${R.primaryBorder}` }}>
+                <input type="checkbox" checked={authForm.attested}
+                  onChange={e => setAuthForm(f => ({ ...f, attested: e.target.checked }))}
+                  className="mt-0.5" />
+                <span className="text-[11px] leading-snug" style={{ color: 'rgba(255,255,255,0.7)' }}>
+                  Declaro que soy propietario de este objetivo o cuento con autorización para testearlo,
+                  y asumo la responsabilidad de las acciones realizadas sobre él. Esta firma queda
+                  registrada a nombre de <strong style={{ color: '#fff' }}>{currentUser || 'tu usuario'}</strong>.
+                </span>
+              </label>
+
               {/* Botones */}
               <div className="flex gap-3 pt-1">
                 <button type="button" onClick={() => setShowAuthForm(false)}
                   className="flex-1 py-3 rounded-xl text-xs font-bold text-white transition-all hover:text-white"
                   style={{ border: `1px solid rgba(255,255,255,0.15)`, color: 'rgba(255,255,255,0.6)' }}>Cancelar</button>
-                <button type="submit"
+                <button type="submit" disabled={!authForm.attested}
                   className="flex-1 py-3 rounded-xl text-xs font-black text-white transition-all hover:brightness-110 flex items-center justify-center gap-1.5"
-                  style={{ background: R.primary, boxShadow: `0 0 14px ${R.primary}60` }}>
+                  style={{ background: R.primary, boxShadow: `0 0 14px ${R.primary}60`,
+                           opacity: authForm.attested ? 1 : 0.5, cursor: authForm.attested ? 'pointer' : 'not-allowed' }}>
                   <span className="material-symbols-outlined text-[15px]">verified_user</span>
-                  Registrar
+                  Firmar y registrar
                 </button>
               </div>
             </form>
