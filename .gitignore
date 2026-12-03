@@ -72,3 +72,4 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+.devrun/
