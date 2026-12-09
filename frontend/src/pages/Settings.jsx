@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import { API_BASE, setToken } from '../api';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { API_BASE } from '../api';
+import { auth } from '../firebase';
 import { useMode } from '../context/ModeContext';
 
 const PROVIDERS = [
@@ -22,8 +24,7 @@ export default function Settings() {
 
   const [me, setMe] = useState(null);
 
-  // ── Password ──
-  const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
+  // ── Password (gestionada por Firebase: restablecimiento por correo) ──
   const [pwMsg, setPwMsg] = useState(null);     // {ok, text}
   const [pwBusy, setPwBusy] = useState(false);
 
@@ -58,21 +59,16 @@ export default function Settings() {
     loadAi().catch(() => {});
   }, [loadAi]);
 
-  const changePassword = async (e) => {
-    e.preventDefault();
+  const sendResetEmail = async () => {
     setPwMsg(null);
-    if (pw.next.length < 12) { setPwMsg({ ok: false, text: 'La nueva contraseña debe tener al menos 12 caracteres.' }); return; }
-    if (pw.next !== pw.confirm) { setPwMsg({ ok: false, text: 'La confirmación no coincide.' }); return; }
+    const email = auth.currentUser?.email || me?.email;
+    if (!email) { setPwMsg({ ok: false, text: 'No se pudo determinar tu correo. Vuelve a iniciar sesión.' }); return; }
     setPwBusy(true);
     try {
-      const r = await axios.post(`${API_BASE}/auth/change-password`, {
-        current_password: pw.current, new_password: pw.next,
-      });
-      if (r.data?.token) setToken(r.data.token);   // la sesión vieja se revocó: renovar token
-      setPw({ current: '', next: '', confirm: '' });
-      setPwMsg({ ok: true, text: 'Contraseña actualizada. Se renovó tu sesión.' });
+      await sendPasswordResetEmail(auth, email);
+      setPwMsg({ ok: true, text: `Te enviamos un enlace de restablecimiento a ${email}. Revisa tu bandeja (y la carpeta de spam).` });
     } catch (err) {
-      setPwMsg({ ok: false, text: err.response?.data?.detail || 'No se pudo cambiar la contraseña.' });
+      setPwMsg({ ok: false, text: err?.code ? `No se pudo enviar el correo (${err.code}).` : 'No se pudo enviar el correo de restablecimiento.' });
     } finally { setPwBusy(false); }
   };
 
@@ -154,19 +150,16 @@ export default function Settings() {
         <h2 style={{ fontSize: 13, fontWeight: 700, color: primary, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 14 }}>
           Cambiar contraseña
         </h2>
-        <form onSubmit={changePassword} style={{ display: 'grid', gap: 12, maxWidth: 380 }}>
-          <div><label style={labelStyle}>Contraseña actual</label>
-            <input type="password" style={inputStyle} value={pw.current} autoComplete="current-password"
-                   onChange={e => setPw({ ...pw, current: e.target.value })} /></div>
-          <div><label style={labelStyle}>Nueva contraseña (mín. 12)</label>
-            <input type="password" style={inputStyle} value={pw.next} autoComplete="new-password"
-                   onChange={e => setPw({ ...pw, next: e.target.value })} /></div>
-          <div><label style={labelStyle}>Repite la nueva</label>
-            <input type="password" style={inputStyle} value={pw.confirm} autoComplete="new-password"
-                   onChange={e => setPw({ ...pw, confirm: e.target.value })} /></div>
-          <div><button type="submit" disabled={pwBusy} style={btn(true)}>{pwBusy ? 'Guardando…' : 'Actualizar'}</button></div>
-          <Msg m={pwMsg} />
-        </form>
+        <p style={{ fontSize: 12, color: 'rgba(228,228,240,0.55)', marginBottom: 14, maxWidth: 440, lineHeight: 1.5 }}>
+          Tu cuenta usa autenticación de Firebase, así que la contraseña se cambia desde un enlace seguro
+          que te enviamos por correo{(auth.currentUser?.email || me?.email)
+            ? <> a <strong style={{ color: '#e4e4f0' }}>{auth.currentUser?.email || me?.email}</strong></>
+            : ''}.
+        </p>
+        <button type="button" onClick={sendResetEmail} disabled={pwBusy} style={btn(true)}>
+          {pwBusy ? 'Enviando…' : 'Enviarme el enlace de restablecimiento'}
+        </button>
+        <div style={{ marginTop: 12 }}><Msg m={pwMsg} /></div>
       </div>
 
       {/* ── IA ── */}
