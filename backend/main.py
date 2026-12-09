@@ -9,7 +9,7 @@ import ai_config
 import crypto_box
 import admin_routes
 from tasks import run_full_scan, run_individual_scan, analyze_report_with_ai
-from scan_modules import discover_modules, module_label, get_module_queue, set_module_queue
+from scan_modules import discover_modules, module_label, get_module_queue, set_module_queue, missing_tool, tool_installed, module_binary
 from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 from typing import List, Optional, Literal
@@ -442,6 +442,9 @@ def run_full_scan_endpoint(module: str, request: Request, db: Session = Depends(
     info = discover_modules().get(module)
     if not info or not info["script_full"]:
         raise HTTPException(status_code=404, detail=f"Módulo '{module}' no disponible para escaneo de todos los targets (falta el script en scripts/)")
+    missing = missing_tool(module)
+    if missing:
+        raise HTTPException(status_code=422, detail=f"La herramienta '{missing}' que usa el módulo '{module_label(module)}' no está instalada. Ejecútala con scripts/install-tools.sh (o instálala a mano) y reintenta.")
     queue = get_module_queue(db, module)
     task = _enqueue_full_scan(module, queue)
     return {"message": f"{module_label(module)} añadido a la cola {queue}", "task_id": task.id, "queue": queue}
@@ -542,6 +545,9 @@ def run_individual_scan_endpoint(module: str, request: IndividualScanRequest, db
     info = discover_modules().get(module)
     if not info or not info["script_individual"]:
         raise HTTPException(status_code=404, detail=f"Módulo '{module}' no disponible para escaneo individual (falta el script en script_induvidual/)")
+    missing = missing_tool(module)
+    if missing:
+        raise HTTPException(status_code=422, detail=f"La herramienta '{missing}' que usa el módulo '{module_label(module)}' no está instalada. Ejecútala con scripts/install-tools.sh (o instálala a mano) y reintenta.")
     _validate_scan_target(db, request.url)
     queue = get_module_queue(db, module)
     task = _enqueue_individual_scan(module, request.url, queue, request.target_id, request.exclude_media)
@@ -569,6 +575,8 @@ def list_scan_modules(db: Session = Depends(database.get_db)):
             "in_individual": info["script_individual"] is not None,
             "script_full": info["script_full"],
             "script_individual": info["script_individual"],
+            "tool": module_binary(mid),            # binario externo requerido (None = Python puro)
+            "tool_installed": tool_installed(mid),  # False = herramienta no disponible en este host
         })
     return result
 

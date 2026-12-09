@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import CeleryMonitorPanel from '../components/CeleryMonitorPanel';
+import AuthorizationForm, { hasActiveAuth } from '../components/AuthorizationForm';
 
 import { API_BASE as BASE } from '../api';
 
@@ -49,7 +50,9 @@ export default function Targets() {
   const [url, setUrl]                       = useState('');
   const [loading, setLoading]               = useState(false);
   const [scanModal, setScanModal]           = useState(null);
+  const [authorizations, setAuthorizations] = useState([]);   // allowlist firmada (global Scan+Attack)
   const [launchedModules, setLaunchedModules] = useState({});
+  const [launchErrors, setLaunchErrors]     = useState({});   // módulo -> motivo del fallo (ej. 409 dedup)
   const [selectedScanModules, setSelectedScanModules] = useState([]);
   const [excludeMedia, setExcludeMedia]     = useState(true);
   const [modalTab, setModalTab]             = useState('manual');
@@ -103,6 +106,11 @@ export default function Targets() {
     catch (e) { console.error('Error al cargar módulos del Scan Engine:', e); }
   };
 
+  const fetchAuthorizations = async () => {
+    try { setAuthorizations((await axios.get(`${BASE}/authorized-targets`)).data || []); }
+    catch (e) { console.error('Error al cargar autorizaciones:', e); }
+  };
+
   const handleQueueChange = async (moduleId, queue) => {
     const prev = scanModules;
     setScanModules(ms => ms.map(m => m.id === moduleId ? { ...m, queue } : m));
@@ -117,6 +125,7 @@ export default function Targets() {
   useEffect(() => {
     fetchTargets();
     fetchScanModules();
+    fetchAuthorizations();
     const iv = setInterval(fetchTargets, 5000);
     return () => clearInterval(iv);
   }, [selectedTarget?.id]);
@@ -131,8 +140,10 @@ export default function Targets() {
     try {
       await axios.post(`${BASE}/run-${type}`);
       alert(`Misión enviada a la cola: ${type.toUpperCase()}`);
-    } catch { alert('Error al conectar con el worker.'); }
-    finally { setLoading(false); }
+    } catch (e) {
+      // Surface el detalle del backend (p.ej. falta de autorización o restringido a admin).
+      alert(e?.response?.data?.detail || 'Error al conectar con el worker.');
+    } finally { setLoading(false); }
   };
 
   const handleRunScanFromModal = async (type, targetUrl) => {
@@ -141,15 +152,19 @@ export default function Targets() {
       const body = type === 'zap' ? { url: targetUrl, exclude_media: excludeMedia } : { url: targetUrl };
       await axios.post(`${BASE}/run-individual/${type}`, body);
       setLaunchedModules(prev => ({ ...prev, [type]: 'done' }));
-    } catch {
+      setLaunchErrors(prev => { const n = { ...prev }; delete n[type]; return n; });
+    } catch (e) {
       setLaunchedModules(prev => ({ ...prev, [type]: 'error' }));
+      setLaunchErrors(prev => ({ ...prev, [type]: e?.response?.data?.detail || 'No se pudo encolar el escaneo.' }));
     }
   };
 
   const openScanModal = (t) => {
     setLaunchedModules({});
+    setLaunchErrors({});
     setSelectedScanModules([]);
     setExcludeMedia(true);
+    fetchAuthorizations();      // refresca el estado de autorización del target
     setScanModal(t);
   };
 
@@ -163,7 +178,7 @@ export default function Targets() {
   const handleLaunchSelected = async () => {
     if (selectedScanModules.length === 0) return;
     const targetUrl = scanModal.url;
-    setScanModal(null);
+    // No cerramos el modal: así se ven los estados por módulo (done/error).
     for (const modId of selectedScanModules) {
       await handleRunScanFromModal(modId, targetUrl);
     }
@@ -257,6 +272,10 @@ export default function Targets() {
       fetchTargets();
     }
   };
+
+  // ¿El target del modal ya tiene autorización vigente y firmada? (la compuerta
+  // real la impone el backend; esto gobierna la UI del modal de escaneo).
+  const scanAuthorized = scanModal ? hasActiveAuth(scanModal.url, authorizations) : false;
 
   // ─── render ────────────────────────────────────────────────
   return (
@@ -567,7 +586,7 @@ export default function Targets() {
       {/* ─── MODAL: SCAN OBJETIVO ─────────────────────────────── */}
       {scanModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="relative w-full max-w-lg rounded-2xl p-8"
+          <div className="relative w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl p-8"
             style={{ backgroundColor: '#1d1f2a', border: '1px solid rgba(70,71,81,0.25)', boxShadow: '0 24px 60px rgba(0,0,0,0.5)' }}>
 
             {/* header */}
@@ -590,6 +609,9 @@ export default function Targets() {
               </div>
             </div>
 
+            {/* dos columnas: módulos | autorización */}
+            <div className="grid md:grid-cols-2 gap-6">
+            <div>
             {/* módulos */}
             <div className="flex items-center justify-between mb-3">
               <p className="font-mono text-[0.6rem] text-on-surface-variant uppercase tracking-[0.18em]">módulos disponibles</p>
@@ -597,7 +619,7 @@ export default function Targets() {
                 <span className="font-mono text-[0.58rem] text-primary">{selectedScanModules.length} seleccionado{selectedScanModules.length > 1 ? 's' : ''}</span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               {scanModules.filter(m => m.in_individual).map((mod) => {
                 const style = getModuleStyle(mod.id);
                 const runState = launchedModules[mod.id];
@@ -627,6 +649,9 @@ export default function Targets() {
                     <div className="min-w-0 flex-1">
                       <p className="font-mono text-[0.6rem] text-on-surface-variant uppercase tracking-[0.12em] leading-none mb-0.5">{mod.id}</p>
                       <p className="font-headline text-xs font-bold text-on-surface">{mod.label}</p>
+                      {mod.tool_installed === false && (
+                        <p className="font-mono text-[0.52rem] mt-0.5 leading-none" style={{ color: '#d9a441' }}>⚠ requiere {mod.tool}</p>
+                      )}
                     </div>
                     {!runState && (
                       <div className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors
@@ -653,13 +678,49 @@ export default function Targets() {
               </label>
             )}
 
+            {Object.keys(launchErrors).length > 0 && (
+              <div className="mt-4 space-y-1.5">
+                {Object.entries(launchErrors).map(([id, msg]) => (
+                  <div key={id} className="flex items-start gap-2 p-2.5 rounded-lg border border-error/30 bg-error/10">
+                    <span className="material-symbols-outlined text-error shrink-0" style={{ fontSize: 15 }}>error</span>
+                    <p className="font-mono text-[0.6rem] text-on-surface-variant leading-snug">
+                      <span className="text-error font-bold uppercase">{id}</span> — {msg}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            </div>{/* /columna módulos */}
+
+            {/* columna autorización */}
+            <div>
+              <p className="font-mono text-[0.6rem] text-on-surface-variant uppercase tracking-[0.18em] mb-3">autorización</p>
+              {scanAuthorized ? (
+                <div className="p-4 rounded-xl border border-primary/40 bg-primary/10">
+                  <div className="flex items-center gap-2 text-primary mb-1">
+                    <span className="material-symbols-outlined" style={{ fontSize: 18 }}>verified_user</span>
+                    <p className="font-headline text-sm font-bold">Autorizado</p>
+                  </div>
+                  <p className="font-mono text-[0.62rem] text-on-surface-variant leading-snug">
+                    Hay una autorización vigente y firmada para este objetivo. Ya puedes lanzar el escaneo.
+                  </p>
+                </div>
+              ) : (
+                <AuthorizationForm target={scanModal} onSigned={fetchAuthorizations} />
+              )}
+            </div>
+            </div>{/* /grid dos columnas */}
+
             <button
               onClick={handleLaunchSelected}
-              disabled={selectedScanModules.length === 0 || Object.values(launchedModules).some(s => s === 'loading')}
-              className="w-full mt-4 py-3 rounded-xl bg-primary text-on-primary font-bold text-sm uppercase tracking-[0.05em] hover:bg-primary-dim active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              disabled={selectedScanModules.length === 0 || !scanAuthorized || Object.values(launchedModules).some(s => s === 'loading')}
+              className="w-full mt-6 py-3 rounded-xl bg-primary text-on-primary font-bold text-sm uppercase tracking-[0.05em] hover:bg-primary-dim active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ boxShadow: '0 8px 24px rgba(154,168,255,0.2)' }}>
               {Object.values(launchedModules).some(s => s === 'loading')
                 ? 'Ejecutando...'
+                : !scanAuthorized
+                ? 'Firma la autorización primero'
                 : selectedScanModules.length === 0
                 ? 'Selecciona módulos'
                 : `› Lanzar ${selectedScanModules.length} módulo${selectedScanModules.length > 1 ? 's' : ''}`}
