@@ -23,6 +23,11 @@ backend/.env
 !.env.example
 !backend/.env.example
 
+# ─── Firebase service account (clave privada — NUNCA commitear) ────────────────
+backend/firebase-service-account*.json
+**/serviceAccount*.json
+**/*firebase-adminsdk*.json
+
 # ─── Base de datos local ──────────────────────────────────────────────────────
 backend/database.db
 *.db
