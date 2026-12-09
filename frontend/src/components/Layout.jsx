@@ -112,9 +112,7 @@ export default function Layout({ children }) {
   const isActive = (path) => location.pathname === path;
 
   const handleLogout = async () => {
-    // Revoca el token en el servidor (todas las sesiones); si falla, igual sale.
-    try { await axios.post(`${API_BASE}/auth/logout`); } catch { /* sin conexión: logout local */ }
-    clearToken();
+    await clearToken();        // signOut de Firebase
     localStorage.clear();
     window.location.href = '/login';
   };

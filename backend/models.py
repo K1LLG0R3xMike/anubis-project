@@ -107,11 +107,15 @@ class User(Base):
     __tablename__ = "users"
 
     id            = Column(Integer, primary_key=True, index=True)
-    username      = Column(String(64), unique=True, nullable=False, index=True)
-    password_hash = Column(String(255), nullable=False)
+    # username = email del usuario (identidad Firebase). Se mantiene el nombre
+    # de columna por compatibilidad con el resto del código (created_by, etc.).
+    username      = Column(String(320), unique=True, nullable=False, index=True)
+    email         = Column(String(320), nullable=True, index=True)
+    firebase_uid  = Column(String(128), unique=True, nullable=True, index=True)
+    password_hash = Column(String(255), nullable=True)   # legacy/local; Firebase = NULL
     is_active     = Column(Boolean, nullable=False, default=True)
     is_admin      = Column(Boolean, nullable=False, default=False)   # acceso al área /admin
-    token_version = Column(Integer, nullable=False, default=0)
+    token_version = Column(Integer, nullable=False, default=0)       # legacy (JWT propio)
     created_at    = Column(DateTime(timezone=True), server_default=func.now())
     last_login    = Column(DateTime(timezone=True), nullable=True)
 
