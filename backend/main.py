@@ -103,13 +103,18 @@ with engine.connect() as conn:
     conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;"))
     # Autorizaciones: afirmación explícita de responsabilidad (firma del usuario)
     conn.execute(text("ALTER TABLE authorized_targets ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE;"))
+    # Firebase Auth: identidad externa. username pasa a ser el email; se añaden
+    # email y firebase_uid, y password_hash deja de ser obligatorio (login Firebase).
+    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320);"))
+    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_uid VARCHAR(128);"))
+    conn.execute(text("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;"))
+    conn.execute(text("ALTER TABLE users ALTER COLUMN username TYPE VARCHAR(320);"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_firebase_uid ON users (firebase_uid);"))
     conn.commit()
 
-# Fase 1: primer usuario desde .env si la tabla users está vacía
-auth.bootstrap_admin()
-# Multi-usuario: asegura que la cuenta dueña (ANUBIS_ADMIN_USER) sea admin, aunque
-# se creara antes de existir la columna is_admin. Idempotente.
-auth.ensure_owner_is_admin()
+# Firebase Authentication: inicializa el SDK admin (valida la service account al
+# arrancar; si falta el JSON, el backend aborta con un mensaje claro).
+auth.init_firebase()
 
 app = FastAPI()
 
@@ -215,70 +220,25 @@ def create_target(target: TargetCreate, db: Session = Depends(database.get_db)):
     # de todos los targets los leen de aquí (config.get_all_target_urls()).
     return db_target
 
-# ─── Autenticación (Fase 1) ───────────────────────────────────────────────────
-# AuthMiddleware (auth.py) exige JWT en todas las rutas salvo /login. Estos
-# endpoints solo emiten, validan y revocan tokens.
-
-class LoginIn(BaseModel):
-    username: str
-    password: str
-
-class ChangePasswordIn(BaseModel):
-    current_password: str
-    new_password: str
-
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
-
-@app.post("/login")
-def login(data: LoginIn, request: Request, db: Session = Depends(database.get_db)):
-    ip = _client_ip(request)
-    wait = auth.login_limiter.retry_after(ip)
-    if wait:
-        raise HTTPException(status_code=429, detail=f"Demasiados intentos fallidos. Reintenta en {wait} s.",
-                            headers={"Retry-After": str(wait)})
-    user = auth.authenticate(db, data.username, data.password)
-    if not user:
-        auth.login_limiter.record_failure(ip)
-        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
-    auth.login_limiter.reset(ip)
-    user.last_login = datetime.now(timezone.utc)
-    db.commit()
-    return {"token": auth.create_token(user), "username": user.username,
-            "expires_in": config.JWT_EXPIRE_MINUTES * 60}
+# ─── Autenticación (Firebase) ─────────────────────────────────────────────────
+# El login y el registro los gestiona Firebase Authentication en el frontend
+# (email/contraseña + verificación de correo). El backend NO emite tokens: solo
+# valida el ID token de Firebase (auth.AuthMiddleware) y provisiona la fila local
+# en `users`. Por eso no hay /login, /auth/change-password ni /auth/logout: eso
+# lo hace Firebase (signOut y restablecer-contraseña por correo en el cliente).
 
 @app.get("/verify-token")
 def verify_token(request: Request):
-    # Si llega aquí, AuthMiddleware ya validó el token.
-    return {"valid": True, "username": auth.current_user(request)["username"]}
+    # Si llega aquí, AuthMiddleware ya validó el ID token de Firebase.
+    u = auth.current_user(request)
+    return {"valid": True, "username": u["username"], "email": u.get("email")}
 
 @app.get("/auth/me")
 def auth_me(request: Request, db: Session = Depends(database.get_db)):
     user = db.get(models.User, auth.current_user(request)["id"])
-    return {"id": user.id, "username": user.username, "is_admin": bool(user.is_admin),
-            "created_at": user.created_at, "last_login": user.last_login}
-
-@app.post("/auth/change-password")
-def auth_change_password(data: ChangePasswordIn, request: Request, db: Session = Depends(database.get_db)):
-    user = db.get(models.User, auth.current_user(request)["id"])
-    if not auth.verify_password(data.current_password, user.password_hash):
-        raise HTTPException(status_code=400, detail="La contraseña actual no es correcta")
-    try:
-        auth.validate_new_password(data.new_password)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    user.password_hash = auth.hash_password(data.new_password)
-    user.token_version += 1          # invalida todas las sesiones anteriores
-    db.commit()
-    return {"token": auth.create_token(user)}
-
-@app.post("/auth/logout")
-def auth_logout(request: Request, db: Session = Depends(database.get_db)):
-    """Revoca todos los tokens del usuario (logout en todos los dispositivos)."""
-    user = db.get(models.User, auth.current_user(request)["id"])
-    user.token_version += 1
-    db.commit()
-    return {"ok": True}
+    return {"id": user.id, "username": user.username, "email": user.email,
+            "is_admin": bool(user.is_admin), "created_at": user.created_at,
+            "last_login": user.last_login}
 
 
 # ─── Configuración de IA por usuario ──────────────────────────────────────────

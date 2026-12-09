@@ -1,33 +1,61 @@
 import React, { useState } from 'react';
-import axios from 'axios';
-import { API_BASE, setToken } from '../api';
+import { Link } from 'react-router-dom';
+import { signInWithEmailAndPassword, sendEmailVerification } from 'firebase/auth';
+import { auth } from '../firebase';
+
+// Traduce los códigos de error de Firebase a mensajes claros.
+const authError = (code) => ({
+  'auth/invalid-email': 'El correo no es válido.',
+  'auth/invalid-credential': 'Correo o contraseña incorrectos.',
+  'auth/user-not-found': 'Correo o contraseña incorrectos.',
+  'auth/wrong-password': 'Correo o contraseña incorrectos.',
+  'auth/user-disabled': 'Esta cuenta está desactivada.',
+  'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
+  'auth/operation-not-allowed': 'Email/Password no está habilitado en Firebase.',
+  'auth/network-request-failed': 'Error de red al contactar Firebase.',
+}[code] || 'No se pudo iniciar sesión.');
 
 const Login = () => {
-  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [unverified, setUnverified] = useState(null); // guarda el user si falta verificar
+  const [info, setInfo] = useState('');
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
+    setError('');
+    setInfo('');
+    setUnverified(null);
     try {
-      const response = await axios.post(`${API_BASE}/login`, {
-        username,
-        password
-      });
-
-      if (response.data.token) {
-        setToken(response.data.token);
-        window.location.href = '/dashboard';
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (!cred.user.emailVerified) {
+        // No lo dejamos pasar: guardamos el user para poder reenviar la verificación.
+        setUnverified(cred.user);
+        setError('Debes verificar tu correo antes de entrar. Revisa tu bandeja.');
+        return;
       }
-    } catch (error) {
-      console.error('Error de login:', error);
-      alert(error?.response?.status === 429
-        ? (error.response.data?.detail || 'Demasiados intentos. Espera unos minutos.')
-        : 'Acceso denegado: Credenciales incorrectas.');
+      window.location.href = '/dashboard';
+    } catch (err) {
+      setError(authError(err?.code));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const resendVerification = async () => {
+    if (!unverified) return;
+    try {
+      await sendEmailVerification(unverified);
+      setInfo('Correo de verificación reenviado. Revisa tu bandeja (y spam).');
+      setError('');
+    } catch {
+      setError('No se pudo reenviar el correo. Espera un momento e inténtalo de nuevo.');
+    } finally {
+      await auth.signOut().catch(() => {});
     }
   };
 
@@ -89,16 +117,17 @@ const Login = () => {
         </p>
 
         <form onSubmit={handleLogin} className="space-y-1">
-          {/* Username */}
+          {/* Email */}
           <label className="block font-mono text-[0.65rem] text-on-surface-variant uppercase tracking-[0.2em] mb-1.5 mt-2">
-            › usuario
+            › correo
           </label>
           <input
-            type="text"
-            placeholder="operator_name"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
+            type="email"
+            placeholder="operator@dominio.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             required
+            autoComplete="email"
             className="w-full rounded-lg px-4 py-3 text-sm font-body text-on-surface bg-surface-container-lowest
               outline-none transition-colors
               border border-outline-variant/30 hover:border-outline-variant/60
@@ -116,6 +145,7 @@ const Login = () => {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
+              autoComplete="current-password"
               className="w-full rounded-lg px-4 py-3 pr-12 text-sm font-body text-on-surface bg-surface-container-lowest
                 outline-none transition-colors
                 border border-outline-variant/30 hover:border-outline-variant/60
@@ -132,6 +162,23 @@ const Login = () => {
               </span>
             </button>
           </div>
+
+          {error && (
+            <p className="mt-4 text-xs font-body text-error bg-error/10 border border-error/30 rounded-lg px-3 py-2">
+              {error}
+              {unverified && (
+                <button type="button" onClick={resendVerification}
+                  className="block mt-1 underline text-error hover:text-error/80">
+                  Reenviar correo de verificación
+                </button>
+              )}
+            </p>
+          )}
+          {info && (
+            <p className="mt-4 text-xs font-body text-primary bg-primary/10 border border-primary/30 rounded-lg px-3 py-2">
+              {info}
+            </p>
+          )}
 
           <button
             type="submit"
@@ -153,8 +200,16 @@ const Login = () => {
           </button>
         </form>
 
+        {/* Registro */}
+        <p className="mt-6 text-center font-body text-xs text-on-surface-variant">
+          ¿No tienes cuenta?{' '}
+          <Link to="/register" className="text-primary hover:underline font-medium">
+            Crear una
+          </Link>
+        </p>
+
         {/* Footer */}
-        <div className="mt-8 pt-6 flex justify-between items-center"
+        <div className="mt-6 pt-6 flex justify-between items-center"
           style={{ borderTop: '1px solid rgba(70,71,81,0.15)' }}>
           <span className="font-mono text-[0.65rem] text-on-surface-variant uppercase tracking-[0.12em]">
             kali_env · secure_access

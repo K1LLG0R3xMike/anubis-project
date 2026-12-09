@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
-import axios from 'axios';
-import { API_BASE, getToken, clearToken } from './api';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
 import { ModeProvider } from './context/ModeContext';
 import Login from './pages/Login';
+import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
 import AttackDashboard from './pages/AttackDashboard';
 import Targets from './pages/Targets';
@@ -23,17 +24,12 @@ const ProtectedLayout = () => {
   const [authState, setAuthState] = useState('checking');
 
   useEffect(() => {
-    const token = getToken();
-    if (!token) { setAuthState('denied'); return; }
-    axios
-      .get(`${API_BASE}/verify-token`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      .then(() => setAuthState('ok'))
-      .catch(() => {
-        clearToken();
-        setAuthState('denied');
-      });
+    // Firebase resuelve el estado de sesión (incluida una sesión persistida).
+    // Solo se entra con el correo verificado.
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthState(user && user.emailVerified ? 'ok' : 'denied');
+    });
+    return () => unsub();
   }, []);
 
   if (authState === 'checking') {
@@ -58,6 +54,7 @@ function App() {
       <Router>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
           <Route element={<ProtectedLayout />}>
             <Route path="/dashboard"          element={<Dashboard />} />
             <Route path="/attack/dashboard" element={<AttackDashboard />} />
