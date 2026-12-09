@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/img/anubis-logo.png" alt="Anubis logo" width="130" />
+
 # 🜶 Anubis
 
 **Self-hosted web security scanning & AI-assisted penetration testing platform.**
@@ -33,7 +35,17 @@ Anubis combines classic web vulnerability scanning (OWASP ZAP, Nikto, WhatWeb, h
 
 ## 🖼️ Screenshots
 
-> _Add screenshots to `docs/img/` and reference them here (Scan dashboard, Attack mode, Admin/monitoring panel)._
+> _Drop the images into `docs/img/` with the filenames below and they'll show up here. (Placeholders until captured.)_
+
+| Scan mode | Attack mode |
+|---|---|
+| ![Scan dashboard](docs/img/scan-dashboard.png) | ![Attack mode — AI agent](docs/img/attack-mode.png) |
+| _Target list, scan modules & inline authorization._ | _AI agent reasoning over findings in the sandbox._ |
+
+| Scan results | Admin panel |
+|---|---|
+| ![Scan results](docs/img/scan-results.png) | ![Admin & monitoring panel](docs/img/admin-panel.png) |
+| _Findings, headers, TLS and discovered content._ | _Access management & observability (`:5174`)._ |
 
 ## 🏗️ Architecture
 
