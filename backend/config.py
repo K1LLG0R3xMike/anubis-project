@@ -163,8 +163,20 @@ DEMO_MAX_INTRUSIVENESS = os.getenv("ANUBIS_DEMO_MAX_INTRUSIVENESS", "active")
 # hay IA). Poner a True solo para uso single-user del propio dueño.
 AI_ALLOW_ENV_FALLBACK = os.getenv("ANUBIS_AI_ALLOW_ENV_FALLBACK", "").lower() in ("1", "true", "yes")
 # Login: máximo de intentos fallidos por IP dentro de la ventana (segundos).
+# (Legacy del login propio; con Firebase el rate-limit lo hace Firebase.)
 LOGIN_MAX_FAILURES = int(os.getenv("ANUBIS_LOGIN_MAX_FAILURES", "5"))
 LOGIN_WINDOW_SECONDS = int(os.getenv("ANUBIS_LOGIN_WINDOW_SECONDS", "300"))
+
+# ─── Firebase Authentication ──────────────────────────────────────────────────
+# El login/registro los gestiona Firebase Authentication en el frontend
+# (email/contraseña + verificación de correo). El backend valida el ID token de
+# Firebase con esta service account (JSON privado, fuera de git).
+FIREBASE_SERVICE_ACCOUNT = _path("ANUBIS_FIREBASE_SERVICE_ACCOUNT",
+                                 os.path.join(BACKEND_DIR, "firebase-service-account.json"))
+# Correos que se promueven a admin (acceso a /admin) al provisionar la cuenta.
+# Separados por coma. Ej: ANUBIS_ADMIN_EMAILS=tucorreo@gmail.com
+ADMIN_EMAILS = [e.strip().lower()
+                for e in os.getenv("ANUBIS_ADMIN_EMAILS", "").split(",") if e.strip()]
 
 # ─── CORS ─────────────────────────────────────────────────────────────────────
 # Orígenes del frontend autorizados a llamar a la API (separados por coma).

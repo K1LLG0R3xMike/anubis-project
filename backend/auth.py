@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-Autenticación de Anubis (Fase 1).
+Autenticación de Anubis — Firebase Authentication.
 
-- Contraseñas: hash scrypt (librería estándar), formato
-  ``scrypt$<n>$<r>$<p>$<salt_b64>$<hash_b64>``.
-- Sesiones: JWT HS256 firmado con ANUBIS_JWT_SECRET, con expiración y
-  ``ver`` = users.token_version (cambiar contraseña / logout / revocar
-  invalida todos los tokens anteriores).
-- AuthMiddleware: middleware ASGI que exige un token válido en TODAS las
-  rutas HTTP (incluidos los montajes estáticos de /reports) y WebSockets,
-  salvo las de PUBLIC_PATHS. En HTTP el token va en
-  ``Authorization: Bearer <jwt>``; en WebSockets, como el navegador no
-  permite cabeceras, va en el query param ``?token=<jwt>``.
+- El login y el registro los hace Firebase Authentication en el frontend
+  (email/contraseña + verificación de correo). El backend NO emite tokens.
+- Cada petición trae el ID token de Firebase; AuthMiddleware lo valida con el
+  SDK admin (firma + audiencia + expiración) y exige ``email_verified``.
+- La identidad de Firebase (uid/email) se mapea a una fila local en ``users``
+  (provisionada al vuelo, indexada por ``firebase_uid``) donde cuelga el estado
+  de Anubis: rol admin, keys de IA por usuario, propiedad de runs, etc.
+- En HTTP el token va en ``Authorization: Bearer <idToken>``; en WebSockets, que
+  no admiten cabeceras, va en el query param ``?token=<idToken>``.
+
+Las funciones de contraseña (hash scrypt) se conservan solo para el CLI
+``manage_users.py`` y rutas legacy; el login real ya no las usa.
 """
 import base64
 import hashlib
@@ -19,27 +21,24 @@ import hmac
 import json
 import secrets
 import threading
-import time
-from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from urllib.parse import parse_qs
 
 import anyio
-import jwt
 
 import config
 import database
 import models
 
-PUBLIC_PATHS = {"/login"}
+# Con Firebase no hay endpoint público de login: todas las rutas exigen token.
+PUBLIC_PATHS: set[str] = set()
 MIN_PASSWORD_LENGTH = 12
-_JWT_ALG = "HS256"
 
 # Parámetros scrypt (~16 MiB de memoria por hash): n=2**14, r=8, p=1.
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
 
 
-# ─── Contraseñas ──────────────────────────────────────────────────────────────
+# ─── Contraseñas (legacy: CLI manage_users.py) ────────────────────────────────
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
@@ -61,142 +60,120 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-# Hash de relleno: se verifica contra él cuando el usuario no existe, para que
-# el tiempo de respuesta no revele qué usuarios existen.
-_DUMMY_HASH = hash_password(secrets.token_hex(16))
-
-
 def validate_new_password(password: str) -> None:
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"La contraseña debe tener al menos {MIN_PASSWORD_LENGTH} caracteres")
 
 
-# ─── JWT ──────────────────────────────────────────────────────────────────────
+# ─── Inicialización del SDK admin de Firebase ─────────────────────────────────
 
-def _secret() -> str:
-    return config.require("ANUBIS_JWT_SECRET", config.JWT_SECRET)
-
-
-def create_token(user: models.User) -> str:
-    now = datetime.now(timezone.utc)
-    payload = {
-        "sub": user.username,
-        "uid": user.id,
-        "ver": user.token_version,
-        "iat": now,
-        "exp": now + timedelta(minutes=config.JWT_EXPIRE_MINUTES),
-    }
-    return jwt.encode(payload, _secret(), algorithm=_JWT_ALG)
+_firebase_app = None
+_firebase_lock = threading.Lock()
 
 
-def _user_from_token(token: str):
-    """Devuelve {"id", "username"} si el token es válido y el usuario sigue
-    activo con la misma token_version; si no, None. Hace una consulta a BD."""
-    try:
-        payload = jwt.decode(token, _secret(), algorithms=[_JWT_ALG], options={"require": ["exp", "sub", "uid", "ver"]})
-    except jwt.PyJWTError:
+def init_firebase():
+    """Inicializa (una sola vez) la app admin de Firebase con la service account.
+    Aborta con un mensaje claro si falta el JSON. Idempotente y thread-safe."""
+    global _firebase_app
+    if _firebase_app is not None:
+        return _firebase_app
+    with _firebase_lock:
+        if _firebase_app is None:
+            import os
+            import firebase_admin
+            from firebase_admin import credentials
+            path = config.FIREBASE_SERVICE_ACCOUNT
+            if not os.path.isfile(path):
+                raise RuntimeError(
+                    f"Falta la service account de Firebase en {path}. Descárgala de "
+                    "la consola (Project settings → Service accounts → Generate new "
+                    "private key) o define ANUBIS_FIREBASE_SERVICE_ACCOUNT en backend/.env."
+                )
+            cred = credentials.Certificate(path)
+            _firebase_app = firebase_admin.initialize_app(cred)
+            print(f"[auth] Firebase admin inicializado (proyecto {cred.project_id}).")
+    return _firebase_app
+
+
+# ─── Provisión de la fila local a partir del token de Firebase ────────────────
+
+def _provision_user(decoded: dict):
+    """Dado el token decodificado de Firebase, asegura la fila local en `users`
+    (indexada por firebase_uid) y devuelve el dict de sesión, o None si no debe
+    pasar (sin email, email sin verificar, o cuenta desactivada)."""
+    uid = decoded.get("uid") or decoded.get("user_id")
+    email = (decoded.get("email") or "").strip().lower()
+    email_verified = bool(decoded.get("email_verified"))
+    if not uid or not email:
         return None
+    if not email_verified:
+        return None  # correo sin verificar → no entra (defensa en profundidad)
+
+    is_admin_email = email in config.ADMIN_EMAILS
     db = database.SessionLocal()
     try:
-        user = db.get(models.User, payload["uid"])
-        if not user or not user.is_active or user.username != payload["sub"] or user.token_version != payload["ver"]:
-            return None
-        return {"id": user.id, "username": user.username, "is_admin": bool(user.is_admin)}
-    finally:
-        db.close()
+        user = db.query(models.User).filter(models.User.firebase_uid == uid).first()
+        dirty = False
+        if user is None:
+            # ¿Fila legacy con el mismo email/username? reutilizarla (migración suave).
+            user = db.query(models.User).filter(
+                (models.User.email == email) | (models.User.username == email)
+            ).first()
+            if user is None:
+                user = models.User(username=email, email=email, firebase_uid=uid,
+                                   is_active=True, is_admin=is_admin_email)
+                db.add(user)
+                dirty = True
+            else:
+                user.firebase_uid = uid
+                dirty = True
 
-
-def authenticate(db, username: str, password: str):
-    user = db.query(models.User).filter(models.User.username == username).first()
-    if not user:
-        verify_password(password, _DUMMY_HASH)
-        return None
-    if not verify_password(password, user.password_hash) or not user.is_active:
-        return None
-    return user
-
-
-def bootstrap_admin() -> None:
-    """Crea el primer usuario desde ANUBIS_ADMIN_USER/ANUBIS_ADMIN_PASSWORD si
-    la tabla users está vacía. Si ya hay usuarios no toca nada."""
-    db = database.SessionLocal()
-    try:
-        if db.query(models.User).count() > 0:
-            return
-        if not config.ADMIN_PASSWORD:
-            print("[auth] No hay usuarios y ANUBIS_ADMIN_PASSWORD está vacío: "
-                  "crea uno con `python manage_users.py create <usuario>`.")
-            return
-        validate_new_password(config.ADMIN_PASSWORD)
-        db.add(models.User(username=config.ADMIN_USER,
-                           password_hash=hash_password(config.ADMIN_PASSWORD),
-                           is_admin=True))
-        db.commit()
-        print(f"[auth] Usuario inicial '{config.ADMIN_USER}' (admin) creado desde backend/.env")
-    finally:
-        db.close()
-
-
-def ensure_owner_is_admin() -> None:
-    """Marca como admin la cuenta dueña (ANUBIS_ADMIN_USER) si existe y aún no lo
-    es. Para promover cuentas creadas antes de existir la columna is_admin.
-    Idempotente; no crea usuarios ni toca a los demás."""
-    if not config.ADMIN_USER:
-        return
-    db = database.SessionLocal()
-    try:
-        user = db.query(models.User).filter(models.User.username == config.ADMIN_USER).first()
-        if user and not user.is_admin:
+        if user.email != email:
+            user.email = email
+            dirty = True
+        if is_admin_email and not user.is_admin:
             user.is_admin = True
+            dirty = True
+
+        if not user.is_active:
+            if dirty:
+                db.commit()      # persiste el vínculo de uid aunque no pase
+            return None
+
+        # last_login throttled: evita una escritura por cada request (hay polling).
+        now = datetime.now(timezone.utc)
+        if user.last_login is None or (now - user.last_login).total_seconds() > 600:
+            user.last_login = now
+            dirty = True
+
+        if dirty:
             db.commit()
-            print(f"[auth] Cuenta '{config.ADMIN_USER}' promovida a admin.")
+            db.refresh(user)
+        return {"id": user.id, "username": user.username, "email": user.email,
+                "is_admin": bool(user.is_admin), "firebase_uid": uid}
     finally:
         db.close()
 
 
-# ─── Rate limiting del login (en memoria, por IP) ─────────────────────────────
-
-class LoginRateLimiter:
-    def __init__(self, max_failures: int, window_seconds: int):
-        self.max_failures = max_failures
-        self.window = window_seconds
-        self._failures = defaultdict(deque)
-        self._lock = threading.Lock()
-
-    def _prune(self, key: str, now: float) -> deque:
-        q = self._failures[key]
-        while q and now - q[0] > self.window:
-            q.popleft()
-        return q
-
-    def retry_after(self, key: str) -> int:
-        """Segundos que faltan para poder reintentar; 0 si no está bloqueado."""
-        now = time.monotonic()
-        with self._lock:
-            q = self._prune(key, now)
-            if len(q) < self.max_failures:
-                return 0
-            return max(1, int(self.window - (now - q[0])))
-
-    def record_failure(self, key: str) -> None:
-        with self._lock:
-            self._failures[key].append(time.monotonic())
-
-    def reset(self, key: str) -> None:
-        with self._lock:
-            self._failures.pop(key, None)
-
-
-login_limiter = LoginRateLimiter(config.LOGIN_MAX_FAILURES, config.LOGIN_WINDOW_SECONDS)
+def _authenticate_token(token: str):
+    """Valida el ID token de Firebase y provisiona el usuario local. Devuelve el
+    dict de sesión o None. Hace trabajo bloqueante (crypto + BD); se corre en
+    un hilo desde el middleware async."""
+    try:
+        init_firebase()
+        from firebase_admin import auth as fb_auth
+        decoded = fb_auth.verify_id_token(token)
+    except Exception:
+        return None
+    return _provision_user(decoded)
 
 
 # ─── Middleware ASGI ──────────────────────────────────────────────────────────
 
 class AuthMiddleware:
-    """Exige JWT válido en http y websocket. Debe registrarse ANTES que el
-    CORSMiddleware (add_middleware: el último añadido es el más externo) para
-    que las respuestas 401 lleven cabeceras CORS y los preflight OPTIONS no
-    lleguen hasta aquí."""
+    """Exige un ID token de Firebase válido (y email verificado) en http y
+    websocket. Se registra ANTES que CORSMiddleware para quedar por dentro: así
+    los 401 llevan cabeceras CORS y los preflight OPTIONS no llegan aquí."""
 
     def __init__(self, app):
         self.app = app
@@ -221,10 +198,9 @@ class AuthMiddleware:
             qs = parse_qs(scope.get("query_string", b"").decode("latin-1"))
             token = (qs.get("token") or [None])[0]
 
-        user = await anyio.to_thread.run_sync(_user_from_token, token) if token else None
+        user = await anyio.to_thread.run_sync(_authenticate_token, token) if token else None
         if user is None:
             if scope["type"] == "websocket":
-                # Cerrar antes de aceptar → el handshake falla (HTTP 403).
                 await send({"type": "websocket.close", "code": 1008})
                 return
             body = json.dumps({"detail": "No autenticado"}).encode()
@@ -242,7 +218,7 @@ class AuthMiddleware:
 
 def current_user(request) -> dict:
     """Usuario autenticado de la petición (lo deja AuthMiddleware).
-    Dict: {"id", "username", "is_admin"}."""
+    Dict: {"id", "username", "email", "is_admin", "firebase_uid"}."""
     return request.state.user
 
 

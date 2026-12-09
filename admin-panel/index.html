@@ -24,7 +24,7 @@ body {
 h1 { font-size: 18px; margin: 0; color: var(--accent); }
 h2 { font-size: 15px; margin: 0 0 12px; }
 label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-input[type=text], input[type=password] {
+input[type=text], input[type=email], input[type=password] {
   width: 100%; padding: 9px 10px; background: var(--bg); color: var(--text);
   border: 1px solid var(--border); border-radius: 8px; font: inherit;
 }
@@ -45,6 +45,7 @@ button.danger { background: transparent; color: var(--err); border: 1px solid va
 .msg { margin-top: 10px; min-height: 1.4em; font-size: 13px; }
 .msg.err { color: var(--err); }
 .msg.ok { color: var(--ok); }
+.note { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
 header.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .who { color: var(--muted); font-size: 13px; margin-right: 10px; }
 .tablewrap { overflow-x: auto; }
@@ -74,8 +75,9 @@ td.cmd { font-family: inherit; max-width: 340px; white-space: pre-wrap; word-bre
   <section id="loginView" class="hidden">
     <div class="card login">
       <h1>Anubis · Admin</h1>
-      <form id="loginForm" autocomplete="off" style="margin-top:16px">
-        <div class="field"><label for="lUser">Usuario</label><input type="text" id="lUser" required autocomplete="username"></div>
+      <p class="note" style="margin-top:8px">Acceso con tu cuenta de Anubis (Firebase). Requiere rol admin.</p>
+      <form id="loginForm" autocomplete="off" style="margin-top:4px">
+        <div class="field"><label for="lUser">Correo</label><input type="email" id="lUser" required autocomplete="username"></div>
         <div class="field"><label for="lPass">Contraseña</label><input type="password" id="lPass" required autocomplete="current-password"></div>
         <button type="submit" id="lBtn">Entrar</button>
         <div class="msg err" id="loginMsg"></div>
@@ -85,7 +87,7 @@ td.cmd { font-family: inherit; max-width: 340px; white-space: pre-wrap; word-bre
 
   <section id="panelView" class="hidden">
     <header class="top">
-      <h1>Anubis · Administración de usuarios</h1>
+      <h1>Anubis · Administración</h1>
       <div><span class="who" id="whoami"></span><button class="ghost" id="logoutBtn" type="button">Salir</button></div>
     </header>
 
@@ -96,26 +98,17 @@ td.cmd { font-family: inherit; max-width: 340px; white-space: pre-wrap; word-bre
 
     <div id="usersView">
     <div class="card">
-      <h2>Crear usuario</h2>
-      <form id="createForm" autocomplete="off">
-        <div class="row">
-          <div class="field"><label for="cUser">Usuario</label><input type="text" id="cUser" required autocomplete="off"></div>
-          <div class="field"><label for="cPass">Contraseña (mínimo 12 caracteres)</label><input type="password" id="cPass" required autocomplete="new-password"></div>
-          <label class="check"><input type="checkbox" id="cAdmin"> ¿admin?</label>
-          <button type="submit" id="cBtn">Crear</button>
-        </div>
-      </form>
-      <div class="msg" id="panelMsg"></div>
-    </div>
-
-    <div class="card">
       <h2>Usuarios</h2>
+      <p class="note">Las cuentas se crean por auto-registro con verificación de correo (Firebase).
+        Aquí gestionas el <b>acceso a Anubis</b>: activar/desactivar y rol admin. Para crear, borrar o
+        restablecer contraseñas, usa la consola de Firebase → Authentication.</p>
       <div class="tablewrap">
         <table>
-          <thead><tr><th>Usuario</th><th>ID</th><th>Estado</th><th>Creado</th><th>Último acceso</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>Correo</th><th>ID</th><th>Estado</th><th>Creado</th><th>Último acceso</th><th>Acciones</th></tr></thead>
           <tbody id="usersBody"></tbody>
         </table>
       </div>
+      <div class="msg" id="panelMsg"></div>
     </div>
     </div><!-- /usersView -->
 
@@ -167,18 +160,28 @@ td.cmd { font-family: inherit; max-width: 340px; white-space: pre-wrap; word-bre
   </section>
 
 </div>
-<script>
-'use strict';
-const API = 'http://127.0.0.1:8000';
-const TOKEN_KEY = 'anubis_admin_token';
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut }
+  from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 
+// Config web PÚBLICA del proyecto Firebase (la misma que frontend/.env). No es
+// secreta. Si clonas el repo, reemplázala por la de TU proyecto Firebase
+// (Consola → Project settings → General → tu app Web → firebaseConfig).
+const firebaseConfig = {
+  apiKey: "AIzaSyCfDmp47Ivb0W-ZEPoS2vnwuM7z5bT--Mg",
+  authDomain: "anubis-1e219.firebaseapp.com",
+  projectId: "anubis-1e219",
+  storageBucket: "anubis-1e219.firebasestorage.app",
+  messagingSenderId: "539508943150",
+  appId: "1:539508943150:web:a7b0aab7e519be2d7bb2bf",
+};
+const auth = getAuth(initializeApp(firebaseConfig));
+
+const API = 'http://127.0.0.1:8000';
 let me = null;
 
 const $ = (id) => document.getElementById(id);
-
-function getToken() { try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
-function setToken(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* ignore */ } }
-function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ } }
 
 function fmtDate(s) {
   if (!s) return '—';
@@ -197,11 +200,23 @@ function show(view) {
 }
 
 function showLogin(message) {
-  clearToken();
+  signOut(auth).catch(() => {});
   me = null;
   $('usersBody').textContent = '';
   setMsg($('loginMsg'), message || '', 'err');
   show('login');
+}
+
+function authError(code) {
+  return ({
+    'auth/invalid-credential': 'Correo o contraseña incorrectos.',
+    'auth/invalid-email': 'El correo no es válido.',
+    'auth/user-not-found': 'Correo o contraseña incorrectos.',
+    'auth/wrong-password': 'Correo o contraseña incorrectos.',
+    'auth/user-disabled': 'Esta cuenta está desactivada.',
+    'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
+    'auth/network-request-failed': 'Error de red al contactar Firebase.',
+  }[code]) || ('No se pudo iniciar sesión. [' + (code || 'desconocido') + ']');
 }
 
 function errDetail(data, fallback) {
@@ -214,9 +229,13 @@ function errDetail(data, fallback) {
 
 class AuthExpired extends Error {}
 
-// Authenticated request. Throws AuthExpired on 401, Error(detail) on other failures.
+async function idToken() {
+  return auth.currentUser ? await auth.currentUser.getIdToken() : '';
+}
+
+// Petición autenticada con el ID token de Firebase. Lanza AuthExpired en 401.
 async function api(path, method, body) {
-  const headers = { 'Authorization': 'Bearer ' + (getToken() || '') };
+  const headers = { 'Authorization': 'Bearer ' + (await idToken()) };
   const opts = { method: method || 'GET', headers };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -236,8 +255,7 @@ async function api(path, method, body) {
 }
 
 async function loadMe() {
-  const data = await api('/auth/me', 'GET');
-  return data;
+  return await api('/auth/me', 'GET');
 }
 
 async function enterPanel() {
@@ -248,10 +266,7 @@ async function enterPanel() {
 }
 
 function handleErr(e, msgEl) {
-  if (e instanceof AuthExpired) {
-    showLogin('Sesión expirada o inválida');
-    return;
-  }
+  if (e instanceof AuthExpired) { showLogin('Sesión expirada o inválida'); return; }
   setMsg(msgEl, e.message, 'err');
 }
 
@@ -318,18 +333,8 @@ function renderUsers(users) {
       tdAct.appendChild(mkBtn(u.is_admin ? 'Quitar admin' : 'Hacer admin', 'ghost', () =>
         runAction(() => api('/admin/users/' + uid, 'PATCH', { is_admin: !u.is_admin }),
           u.is_admin ? 'Admin retirado' : 'Usuario ahora es admin')));
-    }
-    tdAct.appendChild(mkBtn('Reset password', 'ghost', () => {
-      const pw = window.prompt('Nueva contraseña para ' + u.username + ' (mínimo 12 caracteres):');
-      if (pw === null || pw === '') return;
-      runAction(() => api('/admin/users/' + uid + '/reset-password', 'POST', { new_password: pw }),
-        'Contraseña restablecida');
-    }));
-    if (!isSelf) {
-      tdAct.appendChild(mkBtn('Borrar', 'danger', () => {
-        if (!window.confirm('¿Borrar al usuario "' + u.username + '"? Esta acción no se puede deshacer.')) return;
-        runAction(() => api('/admin/users/' + uid, 'DELETE'), 'Usuario borrado');
-      }));
+    } else {
+      tdAct.appendChild(document.createTextNode('—'));
     }
     tr.appendChild(tdAct);
     body.appendChild(tr);
@@ -352,63 +357,26 @@ $('loginForm').addEventListener('submit', async (ev) => {
   setMsg(msg, '');
   btn.disabled = true;
   try {
-    let res;
+    let cred;
     try {
-      res = await fetch(API + '/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: $('lUser').value, password: $('lPass').value })
-      });
+      cred = await signInWithEmailAndPassword(auth, $('lUser').value.trim(), $('lPass').value);
     } catch (e) {
-      setMsg(msg, 'No se pudo conectar con el backend', 'err');
+      setMsg(msg, authError(e && e.code), 'err');
       return;
     }
-    let data = null;
-    try { data = await res.json(); } catch (e) { /* no body */ }
-    if (res.status === 401) { setMsg(msg, 'Credenciales incorrectas', 'err'); return; }
-    if (res.status === 429) { setMsg(msg, errDetail(data, 'Demasiados intentos'), 'err'); return; }
-    if (!res.ok || !data || !data.token) { setMsg(msg, errDetail(data, 'Error ' + res.status), 'err'); return; }
-
-    setToken(data.token);
-    try {
-      me = await loadMe();
-    } catch (e) {
-      showLogin(e instanceof AuthExpired ? 'Sesión inválida' : e.message);
+    if (!cred.user.emailVerified) {
+      await signOut(auth).catch(() => {});
+      setMsg(msg, 'Debes verificar tu correo antes de entrar.', 'err');
       return;
     }
-    if (me.is_admin !== true) {
-      showLogin('Esta cuenta no es administrador');
-      return;
-    }
+    // La sesión y el rol los resuelve onAuthStateChanged (abajo).
     $('lPass').value = '';
-    await enterPanel();
   } finally {
     btn.disabled = false;
   }
 });
 
-$('createForm').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const msg = $('panelMsg');
-  const btn = $('cBtn');
-  btn.disabled = true;
-  try {
-    await api('/admin/users', 'POST', {
-      username: $('cUser').value.trim(),
-      password: $('cPass').value,
-      is_admin: $('cAdmin').checked
-    });
-    $('createForm').reset();
-    await loadUsers();
-    setMsg(msg, 'Usuario creado', 'ok');
-  } catch (e) {
-    handleErr(e, msg);
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-$('logoutBtn').addEventListener('click', () => showLogin(''));
+$('logoutBtn').addEventListener('click', () => signOut(auth).catch(() => {}));
 
 // ── Monitoreo (solo lectura) ──────────────────────────────────────────────
 function showTab(tab) {
@@ -527,16 +495,21 @@ $('monRefresh').addEventListener('click', loadMonitor);
 $('monOnlyBlocked').addEventListener('change', () => loadCommands().catch((e) => handleErr(e, $('panelMsg'))));
 $('monUserFilter').addEventListener('change', () => loadCommands().catch((e) => handleErr(e, $('panelMsg'))));
 
-(async function init() {
-  if (!getToken()) { show('login'); return; }
+// Estado de sesión Firebase: restaura sesión, exige correo verificado + rol admin.
+onAuthStateChanged(auth, async (user) => {
+  if (!user || !user.emailVerified) { me = null; show('login'); return; }
   try {
     me = await loadMe();
-    if (me && me.is_admin === true) { await enterPanel(); return; }
-    showLogin('');
   } catch (e) {
-    showLogin('');
+    showLogin(e instanceof AuthExpired ? 'Sesión inválida' : 'No se pudo validar la sesión');
+    return;
   }
-})();
+  if (me && me.is_admin === true) {
+    await enterPanel();
+  } else {
+    showLogin('Esta cuenta no es administrador');
+  }
+});
 </script>
 </body>
 </html>
