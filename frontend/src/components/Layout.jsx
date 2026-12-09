@@ -178,23 +178,6 @@ export default function Layout({ children }) {
           </div>
         </div>
 
-        {/* Desktop nav */}
-        <nav className="hidden md:flex items-center gap-6">
-          {navItems.map((item) => (
-            <Link
-              key={item.path}
-              to={item.path}
-              className="font-label text-xs uppercase tracking-widest transition-colors pb-0.5"
-              style={{
-                color: isActive(item.path) ? T.primary : 'rgba(228,228,240,0.5)',
-                borderBottom: isActive(item.path) ? `2px solid ${T.primary}` : '2px solid transparent',
-              }}
-            >
-              {item.name}
-            </Link>
-          ))}
-        </nav>
-
         {/* Status badge */}
         <div
           className="flex items-center gap-2 px-3 py-1 rounded-md transition-all duration-500"
