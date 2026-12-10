@@ -31,7 +31,6 @@ Anubis combines classic web vulnerability scanning (OWASP ZAP, Nikto, WhatWeb, h
 - **Multi-user** — authentication via **Firebase** (email/password + mandatory email verification), **per-user AI API keys** encrypted at rest, and admin roles.
 - **Reports** — Markdown and Word (`.docx`) report generation per target.
 - **Scheduling** — recurring scans via Celery Beat.
-- **Admin panel** — a standalone console for access management and **observability** (runs, agent command audit, blocked-command flags, authorizations).
 
 ## 🖼️ Screenshots
 
@@ -42,10 +41,10 @@ Anubis combines classic web vulnerability scanning (OWASP ZAP, Nikto, WhatWeb, h
 | ![Scan dashboard](docs/img/scan-dashboard.png) | ![Attack mode — AI agent](docs/img/attack-mode.png) |
 | _Target list, scan modules & inline authorization._ | _AI agent reasoning over findings in the sandbox._ |
 
-| Scan results | Admin panel |
-|---|---|
-| ![Scan results](docs/img/scan-results.png) | ![Admin & monitoring panel](docs/img/admin-panel.png) |
-| _Findings, headers, TLS and discovered content._ | _Access management & observability (`:5174`)._ |
+| Scan results |
+|---|
+| ![Scan results](docs/img/scan-results.png) |
+| _Findings, headers, TLS and discovered content._ |
 
 ## 🏗️ Architecture
 
@@ -54,10 +53,7 @@ Anubis combines classic web vulnerability scanning (OWASP ZAP, Nikto, WhatWeb, h
    Browser ────► │  React (Vite)│ ──────► │  FastAPI  (REST + WS)    │
                  │  :5173       │  Bearer │  :8000                   │
                  └──────────────┘  idToken└────────────┬─────────────┘
-                 ┌──────────────┐                      │
-   Admin ──────► │ Admin panel  │ ──────► /admin/*      │
-                 │ (static):5174│                       │
-                 └──────────────┘                       │
+                                                         │
         Firebase Auth ◄── verify idToken ───────────────┤
                                                          │
                          ┌───────────────┬───────────────┼───────────────┐
@@ -134,7 +130,7 @@ Key environment variables (full list in the `.env.example` files):
 | `ANUBIS_SECRET_KEY` | `backend/.env` | Fernet key used to encrypt per-user AI keys at rest |
 | `ANUBIS_ADMIN_EMAILS` | `backend/.env` | Comma-separated emails auto-promoted to admin |
 | `ANUBIS_FIREBASE_SERVICE_ACCOUNT` | `backend/.env` | Path to the Firebase service account JSON (default `backend/firebase-service-account.json`) |
-| `ANUBIS_CORS_ORIGINS` | `backend/.env` | Allowed frontend origins (defaults include `:5173` and the admin panel `:5174`) |
+| `ANUBIS_CORS_ORIGINS` | `backend/.env` | Allowed frontend origins (default `http://localhost:5173`) |
 | `ANUBIS_DEMO_MAX_INTRUSIVENESS` | `backend/.env` | Cap on self-granted intrusiveness for non-admins (`passive`/`active`/`exploitive`) |
 | `VITE_FIREBASE_*` | `frontend/.env` | Public Firebase web config |
 | `VITE_API_URL` | `frontend/.env` | Backend base URL (default `http://127.0.0.1:8000`) |
@@ -148,7 +144,6 @@ Key environment variables (full list in the `.env.example` files):
 3. Run scans from **Scan** mode; review findings, headers, TLS and discovered content.
 4. Switch to **Attack** mode to let the **AI agent** reason over the findings and validate attack vectors in the sandbox.
 5. Generate a **report** (Markdown / `.docx`).
-6. Admins use the **admin panel** (`:5174`) for access management and monitoring.
 
 AI features require each user to configure their own API key under **Settings** (keys are encrypted at rest and never returned to the UI).
 
@@ -158,7 +153,6 @@ AI features require each user to configure their own API key under **Settings** 
 anubis/
 ├── backend/            FastAPI app, Celery tasks, auth, models, config
 ├── frontend/           React + Vite single-page app (Scan / Attack UI)
-├── admin-panel/        Standalone admin & monitoring console (static)
 ├── scripts/            Scan modules run across all targets
 ├── script_induvidual/  Per-target scan modules
 ├── deploy/             install.sh + agent sandbox setup (systemd, bubblewrap, nftables)

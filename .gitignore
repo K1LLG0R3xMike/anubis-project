@@ -78,3 +78,6 @@ Thumbs.db
 *.swp
 *.swo
 .devrun/
+
+# Admin panel: se mantiene solo en local (contiene config Firebase hardcodeada)
+admin-panel/
